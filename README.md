@@ -11,7 +11,7 @@ Stack: Telegram Bot API · AWS Lambda (Function URL) · Google OAuth 2.0 · Goog
 - [x] Fase 2 — Infraestructura AWS (Lambda + Function URL, rol IAM)
 - [x] Fase 3 — Webhook (setWebhook + secret token)
 - [x] Fase 4 — Pantalla de consentimiento OAuth y credenciales en Google Cloud
-- [ ] Fase 5 — Flujo OAuth (autorización, callback, refresco de tokens)
+- [x] Fase 5 — Flujo OAuth (autorización, callback, refresco de tokens)
 - [ ] Fase 6 — Motor de extracción (reglas + respaldo LLM)
 - [ ] Fase 7 — Integración con Google Sheets API
 - [ ] Fase 8 — Mensajería de confirmación y manejo de errores
