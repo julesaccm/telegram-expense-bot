@@ -23,8 +23,8 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | 3 — Webhook y secret token | ✅ Completa |
 | 4 — Google Cloud + pantalla de consentimiento OAuth | ✅ Completa |
 | 5 — Flujo OAuth completo | ✅ Completa |
-| 6 — Motor de extracción (reglas + LLM opcional) | ⬜ Pendiente |
-| 7 — Integración con Google Sheets API (escritura) | ⬜ Pendiente |
+| 6 — Motor de extracción (reglas + LLM opcional) | ✅ Completa |
+| 7 — Integración con Google Sheets API (escritura) | ✅ Completa |
 | 8 — Mensajería de confirmación y errores | ⬜ Pendiente |
 | 9 — Pruebas de extremo a extremo | ⬜ Pendiente |
 | 10 — Empaquetado y despliegue final | ⬜ Pendiente |

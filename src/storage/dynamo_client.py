@@ -12,11 +12,12 @@ _dynamodb = boto3.resource("dynamodb")
 _table = _dynamodb.Table(TABLE_NAME)
 
 
-def save_user(chat_id: str, encrypted_refresh_token: str, spreadsheet_id: str) -> None:
+def save_user(chat_id: str, encrypted_refresh_token: str, spreadsheet_id: str, sheet_id: int = 0) -> None:
     _table.put_item(Item={
         "chat_id": str(chat_id),
         "refresh_token": encrypted_refresh_token,
         "spreadsheet_id": spreadsheet_id,
+        "sheet_id": sheet_id,
     })
 
 

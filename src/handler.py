@@ -2,17 +2,19 @@
 Punto de entrada de AWS Lambda (Function URL).
 
 Enruta dos tipos de solicitudes:
-- POST "/"              -> webhook de Telegram
+- POST "/"               -> webhook de Telegram
 - GET  "/oauth/callback" -> callback de OAuth de Google
 """
 
 import json
 import os
+from datetime import datetime, timezone
 
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
-from sheets.sheets_client import create_expense_sheet
-from storage.dynamo_client import save_user
+from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row
+from storage.dynamo_client import save_user, get_user
+from extraction.parser import extract_expense
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
 
@@ -50,17 +52,110 @@ def handle_telegram_webhook(event):
         return {"statusCode": 200, "body": json.dumps({"ok": True})}
 
     if text == "/start":
-        auth_url = google_oauth.build_auth_url(str(chat_id))
-        send_message(
-            chat_id,
-            "¡Hola! Para empezar a registrar tus gastos, autoriza el acceso "
-            f"a tu Google Sheet aquí:\n{auth_url}",
-        )
+        handle_start(chat_id)
+    elif text == "/deshacer":
+        handle_undo(chat_id)
     else:
-        # TODO Fase 6/7: extracción de monto/categoría y escritura en Sheets
-        send_message(chat_id, f"Recibido: {text}\n(Aún no proceso el gasto, solo confirmo recepción)")
+        handle_expense_message(chat_id, text)
 
     return {"statusCode": 200, "body": json.dumps({"ok": True})}
+
+
+def handle_start(chat_id):
+    auth_url = google_oauth.build_auth_url(str(chat_id))
+    send_message(
+        chat_id,
+        "¡Hola! Para empezar a registrar tus gastos, autoriza el acceso "
+        f"a tu Google Sheet aquí:\n{auth_url}",
+    )
+
+
+def handle_undo(chat_id):
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Aún no tienes gastos registrados. Manda /start para empezar.")
+        return
+
+    try:
+        refresh_token = encryption.decrypt(user["refresh_token"])
+        tokens = google_oauth.refresh_access_token(refresh_token)
+        access_token = tokens["access_token"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error refrescando el access token en /deshacer: {exc}")
+        send_message(chat_id, "Tu acceso a Google expiró o fue revocado. Manda /start para reautorizar.")
+        return
+
+    sheet_id = int(user.get("sheet_id", 0))
+
+    try:
+        deleted_row = delete_last_row(access_token, user["spreadsheet_id"], sheet_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error borrando la última fila: {exc}")
+        send_message(chat_id, "Tuve un problema deshaciendo el último gasto. Intenta de nuevo en un momento.")
+        return
+
+    if not deleted_row:
+        send_message(chat_id, "No hay ningún gasto registrado todavía que deshacer.")
+        return
+
+    fecha, monto, categoria, descripcion = (deleted_row + ["", "", "", ""])[:4]
+    send_message(
+        chat_id,
+        f"🗑️ Deshecho: ${monto} — {categoria}\n({descripcion}, {fecha})",
+    )
+
+
+def handle_expense_message(chat_id, text):
+    # 1. El usuario debe haber autorizado antes con /start.
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(
+            chat_id,
+            "Antes de registrar gastos, necesito que autorices el acceso "
+            "a tu Google Sheet. Manda /start para empezar.",
+        )
+        return
+
+    # 2. Intentar extraer monto y categoría del mensaje.
+    expense = extract_expense(text)
+    if not expense:
+        send_message(
+            chat_id,
+            "No logré identificar un monto en tu mensaje 🤔\n"
+            "Intenta algo como: 'Almuerzo $15' o 'Uber 80 pesos'.",
+        )
+        return
+
+    # 3. Refrescar el access token con el refresh token guardado (cifrado).
+    try:
+        refresh_token = encryption.decrypt(user["refresh_token"])
+        tokens = google_oauth.refresh_access_token(refresh_token)
+        access_token = tokens["access_token"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error refrescando el access token: {exc}")
+        send_message(
+            chat_id,
+            "Parece que tu acceso a Google expiró o fue revocado. "
+            "Manda /start para volver a autorizar.",
+        )
+        return
+
+    # 4. Escribir el gasto en el Sheet del usuario.
+    fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    row = [fecha, expense["amount"], expense["category"], expense["description"]]
+
+    try:
+        append_expense_row(access_token, user["spreadsheet_id"], row)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error escribiendo en Sheets: {exc}")
+        send_message(chat_id, "Tuve un problema guardando tu gasto. Intenta de nuevo en un momento.")
+        return
+
+    send_message(
+        chat_id,
+        f"✅ Registrado: ${expense['amount']:.2f} — {expense['category']}\n"
+        f"({expense['description']})",
+    )
 
 
 def handle_oauth_callback(event):
@@ -77,16 +172,15 @@ def handle_oauth_callback(event):
         refresh_token = tokens.get("refresh_token")
 
         if not refresh_token:
-            # Puede pasar si el usuario ya había autorizado antes sin 'prompt=consent'
             send_message(
                 chat_id,
                 "No recibí permiso de acceso continuo. Por favor ejecuta /start de nuevo.",
             )
             return {"statusCode": 200, "body": "Falta refresh_token, revisa Telegram."}
 
-        spreadsheet_id = create_expense_sheet(access_token)
+        spreadsheet_id, sheet_id = create_expense_sheet(access_token)
         encrypted_refresh_token = encryption.encrypt(refresh_token)
-        save_user(chat_id, encrypted_refresh_token, spreadsheet_id)
+        save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id)
 
         send_message(
             chat_id,
