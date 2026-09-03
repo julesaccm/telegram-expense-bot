@@ -24,3 +24,12 @@ def save_user(chat_id: str, encrypted_refresh_token: str, spreadsheet_id: str, s
 def get_user(chat_id: str) -> dict | None:
     response = _table.get_item(Key={"chat_id": str(chat_id)})
     return response.get("Item")
+
+
+def update_sheet_id(chat_id: str, sheet_id: int) -> None:
+    """Corrige/completa el sheet_id de un usuario ya existente, sin tocar el resto de sus datos."""
+    _table.update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET sheet_id = :sheet_id",
+        ExpressionAttributeValues={":sheet_id": sheet_id},
+    )

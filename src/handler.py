@@ -12,8 +12,8 @@ from datetime import datetime, timezone
 
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
-from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row
-from storage.dynamo_client import save_user, get_user
+from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row, get_sheet_id
+from storage.dynamo_client import save_user, get_user, update_sheet_id
 from extraction.parser import extract_expense
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
@@ -85,7 +85,19 @@ def handle_undo(chat_id):
         send_message(chat_id, "Tu acceso a Google expiró o fue revocado. Manda /start para reautorizar.")
         return
 
-    sheet_id = int(user.get("sheet_id", 0))
+    if "sheet_id" not in user:
+        # Registro creado antes de que guardáramos sheet_id: lo consultamos
+        # y lo dejamos corregido para la próxima vez, sin pedir reautorización.
+        try:
+            sheet_id = get_sheet_id(access_token, user["spreadsheet_id"])
+            update_sheet_id(str(chat_id), sheet_id)
+            print(f"sheet_id autocorregido para chat_id={chat_id}: {sheet_id}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"No se pudo autocorregir sheet_id: {exc}")
+            send_message(chat_id, "No pude ubicar tu hoja de gastos. Intenta de nuevo en un momento.")
+            return
+    else:
+        sheet_id = int(user["sheet_id"])
 
     try:
         deleted_row = delete_last_row(access_token, user["spreadsheet_id"], sheet_id)

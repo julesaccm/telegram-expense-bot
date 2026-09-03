@@ -20,6 +20,21 @@ def _request(url: str, access_token: str, method: str = "GET", body: dict = None
         return json.loads(response.read().decode())
 
 
+def get_sheet_id(access_token: str, spreadsheet_id: str, sheet_title: str = "Gastos") -> int:
+    """
+    Consulta el sheet_id interno real de una pestaña por su título.
+    Útil para autocorregir registros que se guardaron antes de que se
+    empezara a capturar el sheet_id al crear el Sheet.
+    """
+    url = f"{SHEETS_API_URL}/{spreadsheet_id}?fields=sheets.properties"
+    data = _request(url, access_token, method="GET")
+    for sheet in data.get("sheets", []):
+        props = sheet.get("properties", {})
+        if props.get("title") == sheet_title:
+            return props["sheetId"]
+    raise ValueError(f"No se encontró la pestaña '{sheet_title}' en el spreadsheet.")
+
+
 def create_expense_sheet(access_token: str) -> tuple[str, int]:
     """
     Crea el spreadsheet y le agrega la fila de encabezados.
