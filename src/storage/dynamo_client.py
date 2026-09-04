@@ -33,3 +33,12 @@ def update_sheet_id(chat_id: str, sheet_id: int) -> None:
         UpdateExpression="SET sheet_id = :sheet_id",
         ExpressionAttributeValues={":sheet_id": sheet_id},
     )
+
+
+def update_refresh_token(chat_id: str, encrypted_refresh_token: str) -> None:
+    """Actualiza solo el refresh_token (caso: reautorización), sin tocar spreadsheet_id/sheet_id."""
+    _table.update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET refresh_token = :refresh_token",
+        ExpressionAttributeValues={":refresh_token": encrypted_refresh_token},
+    )

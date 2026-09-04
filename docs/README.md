@@ -25,6 +25,16 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | 5 — Flujo OAuth completo | ✅ Completa |
 | 6 — Motor de extracción (reglas + LLM opcional) | ✅ Completa |
 | 7 — Integración con Google Sheets API (escritura) | ✅ Completa |
-| 8 — Mensajería de confirmación y errores | ⬜ Pendiente |
-| 9 — Pruebas de extremo a extremo | ⬜ Pendiente |
-| 10 — Empaquetado y despliegue final | ⬜ Pendiente |
+| 8 — Mensajería de confirmación y errores | ✅ Completa |
+| 9 — Pruebas de extremo a extremo | ✅ Completa |
+| 10 — Empaquetado y despliegue final | ✅ Completa |
+
+## Comandos del bot (referencia rápida)
+
+| Comando | Qué hace |
+| --- | --- |
+| `/start` | Conecta la cuenta de Google (primera vez). Si ya existe una cuenta conectada, no crea un Sheet nuevo. |
+| `/reautorizar` | Reconecta el acceso a Google (ej. tras revocarlo) conservando el mismo Sheet. |
+| `/deshacer` | Borra el último gasto registrado. |
+| `/ayuda` | Muestra la lista de comandos disponibles. |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar. |

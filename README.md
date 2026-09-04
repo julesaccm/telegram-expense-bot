@@ -45,6 +45,26 @@ pip install -r requirements.txt
 cp .env.example .env   # completar valores
 ```
 
+## Pruebas
+
+```bash
+pip install -r requirements-dev.txt
+PYTHONPATH=src pytest tests/ -v          # Linux/Mac
+# $env:PYTHONPATH="src"; pytest tests/ -v   (Windows PowerShell)
+```
+
+## Empaquetar y desplegar a Lambda
+
+```bash
+bash scripts/deploy.sh       # Linux/Mac
+# .\scripts\deploy.ps1         (Windows PowerShell)
+```
+
+Genera `lambda-deploy.zip`, listo para subir en la consola de Lambda
+(Código → Cargar desde → Archivo .zip). Ver `docs/fases/fase-10-*.md`
+para la checklist completa de despliegue.
+
+
 ## Requisitos previos
 
 - Bot registrado en Telegram vía @BotFather

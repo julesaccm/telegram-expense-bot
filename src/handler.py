@@ -13,10 +13,20 @@ from datetime import datetime, timezone
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
 from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row, get_sheet_id
-from storage.dynamo_client import save_user, get_user, update_sheet_id
+from storage.dynamo_client import save_user, get_user, update_sheet_id, update_refresh_token
 from extraction.parser import extract_expense
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+
+HELP_TEXT = (
+    "Comandos disponibles:\n"
+    "/start — conectar tu cuenta de Google (primera vez)\n"
+    "/reautorizar — reconectar tu cuenta si el acceso expiró o lo revocaste\n"
+    "/deshacer — borrar el último gasto registrado\n"
+    "/ayuda — ver este mensaje\n\n"
+    "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
+    "'Almuerzo $15' o 'Uber 80 pesos'."
+)
 
 
 def lambda_handler(event, context):
@@ -51,22 +61,48 @@ def handle_telegram_webhook(event):
     if not chat_id or not text:
         return {"statusCode": 200, "body": json.dumps({"ok": True})}
 
-    if text == "/start":
-        handle_start(chat_id)
-    elif text == "/deshacer":
-        handle_undo(chat_id)
-    else:
-        handle_expense_message(chat_id, text)
+    # Red de seguridad: cualquier error no previsto aquí abajo no debe
+    # regresar 500, porque Telegram reintentaría la entrega y podría
+    # duplicar el registro de un gasto. Siempre respondemos 200 a Telegram;
+    # el error queda en CloudWatch Logs para diagnóstico.
+    try:
+        if text == "/start":
+            handle_start(chat_id)
+        elif text == "/reautorizar":
+            handle_reauth(chat_id)
+        elif text == "/deshacer":
+            handle_undo(chat_id)
+        elif text == "/ayuda":
+            send_message(chat_id, HELP_TEXT)
+        else:
+            handle_expense_message(chat_id, text)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error inesperado procesando el mensaje: {exc}")
+        send_message(chat_id, "Ocurrió un error inesperado de mi lado. Intenta de nuevo en un momento.")
 
     return {"statusCode": 200, "body": json.dumps({"ok": True})}
 
 
 def handle_start(chat_id):
+    existing_user = get_user(str(chat_id))
+    if existing_user:
+        send_message(
+            chat_id,
+            "Ya tienes una cuenta conectada y tu hoja de gastos existente sigue "
+            "activa — no hace falta volver a autorizar.\n"
+            "Si necesitas reconectar tu acceso (por ejemplo, lo revocaste desde "
+            "tu cuenta de Google), usa /reautorizar en vez de /start.",
+        )
+        return
+    handle_reauth(chat_id)
+
+
+def handle_reauth(chat_id):
     auth_url = google_oauth.build_auth_url(str(chat_id))
     send_message(
         chat_id,
-        "¡Hola! Para empezar a registrar tus gastos, autoriza el acceso "
-        f"a tu Google Sheet aquí:\n{auth_url}",
+        "Autoriza el acceso a tu Google Sheet aquí:\n"
+        f"{auth_url}",
     )
 
 
@@ -76,14 +112,9 @@ def handle_undo(chat_id):
         send_message(chat_id, "Aún no tienes gastos registrados. Manda /start para empezar.")
         return
 
-    try:
-        refresh_token = encryption.decrypt(user["refresh_token"])
-        tokens = google_oauth.refresh_access_token(refresh_token)
-        access_token = tokens["access_token"]
-    except Exception as exc:  # noqa: BLE001
-        print(f"Error refrescando el access token en /deshacer: {exc}")
-        send_message(chat_id, "Tu acceso a Google expiró o fue revocado. Manda /start para reautorizar.")
-        return
+    access_token = _get_valid_access_token(chat_id, user)
+    if not access_token:
+        return  # _get_valid_access_token ya le avisó al usuario qué pasó
 
     if "sheet_id" not in user:
         # Registro creado antes de que guardáramos sheet_id: lo consultamos
@@ -134,23 +165,15 @@ def handle_expense_message(chat_id, text):
         send_message(
             chat_id,
             "No logré identificar un monto en tu mensaje 🤔\n"
-            "Intenta algo como: 'Almuerzo $15' o 'Uber 80 pesos'.",
+            "Intenta algo como: 'Almuerzo $15' o 'Uber 80 pesos'. "
+            "Manda /ayuda si quieres ver los comandos disponibles.",
         )
         return
 
     # 3. Refrescar el access token con el refresh token guardado (cifrado).
-    try:
-        refresh_token = encryption.decrypt(user["refresh_token"])
-        tokens = google_oauth.refresh_access_token(refresh_token)
-        access_token = tokens["access_token"]
-    except Exception as exc:  # noqa: BLE001
-        print(f"Error refrescando el access token: {exc}")
-        send_message(
-            chat_id,
-            "Parece que tu acceso a Google expiró o fue revocado. "
-            "Manda /start para volver a autorizar.",
-        )
-        return
+    access_token = _get_valid_access_token(chat_id, user)
+    if not access_token:
+        return  # _get_valid_access_token ya le avisó al usuario qué pasó
 
     # 4. Escribir el gasto en el Sheet del usuario.
     fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -170,6 +193,26 @@ def handle_expense_message(chat_id, text):
     )
 
 
+def _get_valid_access_token(chat_id, user: dict) -> str | None:
+    """
+    Descifra el refresh token y obtiene un access token vigente.
+    Si el token ya no es válido (expiró o el usuario revocó el acceso desde
+    su cuenta de Google), avisa al usuario y regresa None.
+    """
+    try:
+        refresh_token = encryption.decrypt(user["refresh_token"])
+        tokens = google_oauth.refresh_access_token(refresh_token)
+        return tokens["access_token"]
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error refrescando el access token (posible revocación): {exc}")
+        send_message(
+            chat_id,
+            "Tu acceso a Google expiró o fue revocado. Manda /reautorizar para "
+            "reconectar tu cuenta (tu hoja de gastos actual se conserva).",
+        )
+        return None
+
+
 def handle_oauth_callback(event):
     params = event.get("queryStringParameters") or {}
     code = params.get("code")
@@ -186,19 +229,32 @@ def handle_oauth_callback(event):
         if not refresh_token:
             send_message(
                 chat_id,
-                "No recibí permiso de acceso continuo. Por favor ejecuta /start de nuevo.",
+                "No recibí permiso de acceso continuo. Por favor ejecuta /start o "
+                "/reautorizar de nuevo.",
             )
             return {"statusCode": 200, "body": "Falta refresh_token, revisa Telegram."}
 
-        spreadsheet_id, sheet_id = create_expense_sheet(access_token)
+        existing_user = get_user(chat_id)
         encrypted_refresh_token = encryption.encrypt(refresh_token)
-        save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id)
 
-        send_message(
-            chat_id,
-            "¡Listo! Ya creé tu Google Sheet de gastos. A partir de ahora, "
-            "mándame tus gastos en lenguaje natural (ej. 'Almuerzo $15').",
-        )
+        if existing_user and existing_user.get("spreadsheet_id"):
+            # Ya tenía una hoja: NO se crea una nueva (evita perder el
+            # histórico). Solo se actualiza el token de acceso.
+            update_refresh_token(chat_id, encrypted_refresh_token)
+            confirmation_text = (
+                "¡Listo! Volví a conectar tu cuenta de Google. Tu hoja de "
+                "gastos existente sigue siendo la misma, no se creó ninguna "
+                "nueva."
+            )
+        else:
+            spreadsheet_id, sheet_id = create_expense_sheet(access_token)
+            save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id)
+            confirmation_text = (
+                "¡Listo! Ya creé tu Google Sheet de gastos. A partir de ahora, "
+                "mándame tus gastos en lenguaje natural (ej. 'Almuerzo $15')."
+            )
+
+        send_message(chat_id, confirmation_text)
         return {
             "statusCode": 200,
             "headers": {"Content-Type": "text/html; charset=utf-8"},
