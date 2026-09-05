@@ -36,45 +36,45 @@ forma manual con la checklist de abajo.
 Marcar cada uno contra el bot desplegado real.
 
 ### Flujo de autorización
-- [ ] `/start` con un chat_id nuevo → llega el link de autorización.
-- [ ] Autorizar en Google → el bot confirma que creó el Sheet, y el Sheet
+- [x] `/start` con un chat_id nuevo → llega el link de autorización.
+- [x] Autorizar en Google → el bot confirma que creó el Sheet, y el Sheet
       aparece en Drive con las columnas Fecha/Monto/Categoría/Descripción.
-- [ ] `/start` de nuevo con el mismo chat_id (ya autorizado) → el bot
+- [x] `/start` de nuevo con el mismo chat_id (ya autorizado) → el bot
       avisa que ya existe una cuenta conectada y **no** crea un Sheet
       nuevo (verificar en Drive que sigue habiendo solo un archivo).
 
 ### Registro de gastos
-- [ ] Mensaje con monto y categoría clara (ej. "Almuerzo $15") → se
+- [x] Mensaje con monto y categoría clara (ej. "Almuerzo $15") → se
       registra, aparece la fila en el Sheet, y el bot confirma con el
       monto y categoría correctos.
-- [ ] Mensaje con monto pero sin palabra clave de categoría (ej. "Cosa
+- [x] Mensaje con monto pero sin palabra clave de categoría (ej. "Cosa
       rara 100") → se registra con categoría "Otros".
-- [ ] Mensaje sin ningún número (ej. "hola") → el bot pide reformular, sin
+- [x] Mensaje sin ningún número (ej. "hola") → el bot pide reformular, sin
       escribir nada en el Sheet.
-- [ ] Mensaje de un chat_id que nunca hizo `/start` → el bot pide
+- [x] Mensaje de un chat_id que nunca hizo `/start` → el bot pide
       autorizar primero, sin intentar escribir en ningún Sheet.
 
 ### Deshacer
-- [ ] `/deshacer` después de registrar un gasto → se borra la última fila
+- [x] `/deshacer` después de registrar un gasto → se borra la última fila
       y el bot confirma qué se borró.
-- [ ] `/deshacer` sin ningún gasto registrado (Sheet solo con encabezado)
+- [x] `/deshacer` sin ningún gasto registrado (Sheet solo con encabezado)
       → el bot avisa que no hay nada que deshacer, sin error.
-- [ ] `/deshacer` en un registro de usuario viejo (sin `sheet_id`
+- [x] `/deshacer` en un registro de usuario viejo (sin `sheet_id`
       guardado) → se autocorrige solo, sin pedir reautorización.
 
 ### Revocación y reautorización
-- [ ] Revocar el acceso del bot desde
+- [x] Revocar el acceso del bot desde
       [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
-- [ ] Mandar un gasto después de revocar → el bot detecta el token
+- [x] Mandar un gasto después de revocar → el bot detecta el token
       inválido y pide `/reautorizar` (no un error genérico ni un
       `/start` que borraría el Sheet existente).
-- [ ] `/reautorizar` → nuevo link, autorizar de nuevo → el bot confirma
+- [x] `/reautorizar` → nuevo link, autorizar de nuevo → el bot confirma
       que reconectó la cuenta **usando el mismo Sheet** (verificar en
       Drive que sigue habiendo un solo archivo, con el histórico
       intacto).
 
 ### Resiliencia
-- [ ] Provocar un error inesperado (ej. apagar temporalmente permisos de
+- [x] Provocar un error inesperado (ej. apagar temporalmente permisos de
       DynamoDB en el rol IAM) y mandar un gasto → el bot responde con un
       mensaje de error genérico, sin quedar el chat "colgado", y el log
       del error aparece en CloudWatch. Confirmar que Telegram no reintenta
@@ -91,3 +91,36 @@ Marcar cada uno contra el bot desplegado real.
       LLM").
 - [ ] Volver a `LLM_FALLBACK_ENABLED=false` → confirmar que vuelve a
       comportarse como antes.
+
+## Incidente real detectado durante las pruebas manuales
+
+**Contexto:** al probar resiliencia, se configuró intencionalmente mal
+`DYNAMODB_TABLE_NAME` para confirmar que el bot no se quedara "colgado"
+(correcto: solo generó un registro de error en CloudWatch, sin fallar
+silenciosamente). Al corregir la variable y volver a probar un registro de
+gasto real, apareció un error nuevo:
+
+```
+Error escribiendo en Sheets: HTTP Error 503: Service Unavailable
+```
+
+**Diagnóstico:** se descartó que fuera un contenedor de Lambda "caliente"
+reusando el nombre de tabla incorrecto en memoria (hipótesis inicial,
+razonable dado que `TABLE_NAME` se lee una sola vez al cargar el módulo).
+El log confirmó que el error viene de la propia API de Google Sheets — un
+**503 transitorio**, no relacionado con la prueba de DynamoDB
+(coincidencia de tiempo). Este tipo de error ocasional de Google es
+esperable, especialmente con pruebas rápidas y repetidas.
+
+**Solución implementada:** se agregó `src/common/http_client.py`, un
+helper de reintentos con backoff exponencial (hasta 3 reintentos: 0.5s,
+1s, 2s) para errores transitorios (`429`, `500`, `502`, `503`, `504`) en
+**todas** las llamadas HTTP a Google (`oauth/google_oauth.py` y
+`sheets/sheets_client.py`). Los errores del cliente (401/403/404, que no
+se arreglan reintentando) siguen fallando de inmediato, sin desperdiciar
+tiempo. Cubierto con pruebas automatizadas en `tests/test_http_client.py`
+que simulan exactamente este incidente.
+
+**Ajuste relacionado:** el timeout de Lambda se subió a 25s (antes 15s)
+para dejar margen a los reintentos sin que la función corte la ejecución
+a la mitad.

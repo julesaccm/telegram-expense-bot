@@ -22,7 +22,9 @@ generan `lambda-deploy.zip` listo para subir.
 
 ### Infraestructura AWS
 - [ ] Función Lambda en **us-east-1**, arquitectura **x86_64**.
-- [ ] Timeout de al menos 15 segundos (llamadas de red a Google).
+- [ ] Timeout de al menos **25 segundos** (llamadas de red a Google + hasta
+      3 reintentos automáticos con backoff ante errores transitorios como
+      503 — ver incidente documentado en `fase-09-pruebas.md`).
 - [ ] Rol IAM (`telegram-expense-bot-lambda-role`) con únicamente:
       `AWSLambdaBasicExecutionRole` + permisos de DynamoDB sobre la tabla
       específica del proyecto.
