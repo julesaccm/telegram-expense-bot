@@ -6,6 +6,8 @@ de gastos en el Drive del usuario y, más adelante, escribir filas.
 import json
 import urllib.request
 
+from common.http_client import urlopen_with_retries
+
 SHEETS_API_URL = "https://sheets.googleapis.com/v4/spreadsheets"
 HEADERS_ROW = ["Fecha", "Monto", "Categoría", "Descripción"]
 
@@ -16,7 +18,7 @@ def _request(url: str, access_token: str, method: str = "GET", body: dict = None
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
     })
-    with urllib.request.urlopen(req, timeout=10) as response:
+    with urlopen_with_retries(req, timeout=10) as response:
         return json.loads(response.read().decode())
 
 

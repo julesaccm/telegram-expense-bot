@@ -8,6 +8,8 @@ import os
 import urllib.parse
 import urllib.request
 
+from common.http_client import urlopen_with_retries
+
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET")
 GOOGLE_REDIRECT_URI = os.environ.get("GOOGLE_REDIRECT_URI")
@@ -38,7 +40,7 @@ def _post_form(url: str, data: dict) -> dict:
         data=encoded,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
-    with urllib.request.urlopen(req, timeout=10) as response:
+    with urlopen_with_retries(req, timeout=10) as response:
         return json.loads(response.read().decode())
 
 
