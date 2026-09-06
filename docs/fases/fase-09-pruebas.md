@@ -61,6 +61,10 @@ Marcar cada uno contra el bot desplegado real.
       → el bot avisa que no hay nada que deshacer, sin error.
 - [x] `/deshacer` en un registro de usuario viejo (sin `sheet_id`
       guardado) → se autocorrige solo, sin pedir reautorización.
+      **Validado con un caso real** durante el desarrollo (no una prueba
+      dirigida): el propio registro del desarrollador carecía de
+      `sheet_id` al momento de implementar `/deshacer`, y la
+      autocorrección funcionó en producción sin necesitar reautorización.
 
 ### Revocación y reautorización
 - [x] Revocar el acceso del bot desde
