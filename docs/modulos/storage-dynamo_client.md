@@ -1,25 +1,42 @@
 # `src/storage/dynamo_client.py`
 
 Acceso a la tabla de DynamoDB `telegram-expense-bot-tokens`, que guarda por
-`chat_id` el refresh token cifrado y el `spreadsheet_id` del usuario.
+`chat_id` el refresh token cifrado, el `spreadsheet_id` y el `sheet_id`
+del usuario.
 
 ## Funciones
 
-### `save_user(chat_id: str, encrypted_refresh_token: str, spreadsheet_id: str) -> None`
-Guarda (o sobreescribe) el registro del usuario.
+### `save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id=0) -> None`
+Guarda (o sobreescribe por completo) el registro del usuario. Se usa solo
+cuando el usuario **no existía antes** (primera autorización) — ver
+`handler.handle_oauth_callback`.
 
 ### `get_user(chat_id: str) -> dict | None`
 Regresa el `Item` guardado para ese `chat_id`, o `None` si no existe (por
 ejemplo, si el usuario nunca ha ejecutado `/start`).
 
+### `update_sheet_id(chat_id, sheet_id) -> None`
+Actualiza únicamente el campo `sheet_id`, sin tocar el resto del
+registro. Se usa para autocorregir registros viejos que se crearon antes
+de que `create_expense_sheet` empezara a capturar este dato (ver
+`docs/modulos/sheets-sheets_client.md`).
+
+### `update_refresh_token(chat_id, encrypted_refresh_token) -> None`
+Actualiza únicamente el `refresh_token`, sin tocar `spreadsheet_id` ni
+`sheet_id`. Se usa en el flujo de `/reautorizar`: cuando un usuario ya
+existente vuelve a autorizar (por ejemplo, tras revocar el acceso), se
+actualiza su token de acceso **sin crear un Sheet nuevo** ni perder el
+histórico — ver `handler.handle_oauth_callback`.
+
 ## Esquema de la tabla
 - Partition key: `chat_id` (String)
-- Atributos: `refresh_token` (cifrado), `spreadsheet_id`
-
-## Variables de entorno usadas
-`DYNAMODB_TABLE_NAME` (default: `telegram-expense-bot-tokens`).
+- Atributos: `refresh_token` (cifrado), `spreadsheet_id`, `sheet_id`
 
 ## Permisos requeridos
 El rol de ejecución de Lambda (`telegram-expense-bot-lambda-role`) necesita
 permisos sobre DynamoDB. Actualmente tiene `AmazonDynamoDBFullAccess`
-(pendiente de restringir a la tabla específica como mejora de seguridad).
+(pendiente de restringir a la tabla específica — ver
+`docs/fases/fase-10-despliegue-final.md`, sección de pendientes conocidos).
+El usuario IAM del desarrollador (no root) tiene, en cambio, permisos ya
+acotados a esta tabla específica — ver
+`infra/iam-policy-telegram-expense-bot.json`.
