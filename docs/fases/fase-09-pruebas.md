@@ -36,28 +36,28 @@ forma manual con la checklist de abajo.
 Marcar cada uno contra el bot desplegado real.
 
 ### Flujo de autorización
-- [x] `/start` con un chat_id nuevo → llega el link de autorización.
-- [x] Autorizar en Google → el bot confirma que creó el Sheet, y el Sheet
+- [ ] `/start` con un chat_id nuevo → llega el link de autorización.
+- [ ] Autorizar en Google → el bot confirma que creó el Sheet, y el Sheet
       aparece en Drive con las columnas Fecha/Monto/Categoría/Descripción.
-- [x] `/start` de nuevo con el mismo chat_id (ya autorizado) → el bot
+- [ ] `/start` de nuevo con el mismo chat_id (ya autorizado) → el bot
       avisa que ya existe una cuenta conectada y **no** crea un Sheet
       nuevo (verificar en Drive que sigue habiendo solo un archivo).
 
 ### Registro de gastos
-- [x] Mensaje con monto y categoría clara (ej. "Almuerzo $15") → se
+- [ ] Mensaje con monto y categoría clara (ej. "Almuerzo $15") → se
       registra, aparece la fila en el Sheet, y el bot confirma con el
       monto y categoría correctos.
-- [x] Mensaje con monto pero sin palabra clave de categoría (ej. "Cosa
+- [ ] Mensaje con monto pero sin palabra clave de categoría (ej. "Cosa
       rara 100") → se registra con categoría "Otros".
-- [x] Mensaje sin ningún número (ej. "hola") → el bot pide reformular, sin
+- [ ] Mensaje sin ningún número (ej. "hola") → el bot pide reformular, sin
       escribir nada en el Sheet.
-- [x] Mensaje de un chat_id que nunca hizo `/start` → el bot pide
+- [ ] Mensaje de un chat_id que nunca hizo `/start` → el bot pide
       autorizar primero, sin intentar escribir en ningún Sheet.
 
 ### Deshacer
-- [x] `/deshacer` después de registrar un gasto → se borra la última fila
+- [ ] `/deshacer` después de registrar un gasto → se borra la última fila
       y el bot confirma qué se borró.
-- [x] `/deshacer` sin ningún gasto registrado (Sheet solo con encabezado)
+- [ ] `/deshacer` sin ningún gasto registrado (Sheet solo con encabezado)
       → el bot avisa que no hay nada que deshacer, sin error.
 - [x] `/deshacer` en un registro de usuario viejo (sin `sheet_id`
       guardado) → se autocorrige solo, sin pedir reautorización.
@@ -67,18 +67,18 @@ Marcar cada uno contra el bot desplegado real.
       autocorrección funcionó en producción sin necesitar reautorización.
 
 ### Revocación y reautorización
-- [x] Revocar el acceso del bot desde
+- [ ] Revocar el acceso del bot desde
       [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
-- [x] Mandar un gasto después de revocar → el bot detecta el token
+- [ ] Mandar un gasto después de revocar → el bot detecta el token
       inválido y pide `/reautorizar` (no un error genérico ni un
       `/start` que borraría el Sheet existente).
-- [x] `/reautorizar` → nuevo link, autorizar de nuevo → el bot confirma
+- [ ] `/reautorizar` → nuevo link, autorizar de nuevo → el bot confirma
       que reconectó la cuenta **usando el mismo Sheet** (verificar en
       Drive que sigue habiendo un solo archivo, con el histórico
       intacto).
 
 ### Resiliencia
-- [x] Provocar un error inesperado (ej. apagar temporalmente permisos de
+- [ ] Provocar un error inesperado (ej. apagar temporalmente permisos de
       DynamoDB en el rol IAM) y mandar un gasto → el bot responde con un
       mensaje de error genérico, sin quedar el chat "colgado", y el log
       del error aparece en CloudWatch. Confirmar que Telegram no reintenta
