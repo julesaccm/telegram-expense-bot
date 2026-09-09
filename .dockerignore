@@ -1,0 +1,29 @@
+# Reduce lo que Docker manda al daemon antes de construir la imagen.
+# El Dockerfile solo necesita requirements.txt y src/ — todo lo demás
+# aquí abajo ralentiza el build sin aportar nada a la imagen final.
+
+.venv/
+venv/
+env/
+
+.git/
+.gitignore
+
+docs/
+tests/
+scripts/
+infra/
+
+__pycache__/
+*.pyc
+.pytest_cache/
+
+*.zip
+build/
+lambda-deploy*.zip
+
+.env
+.env.example
+
+README.md
+requirements-dev.txt
