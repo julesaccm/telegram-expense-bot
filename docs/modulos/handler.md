@@ -19,6 +19,7 @@ de Telegram.
 | `/start` | `handle_start` | Conecta la cuenta (primera vez). Si ya existe una cuenta conectada, **no** genera un link nuevo ni crea un Sheet — avisa y sugiere `/reautorizar`. |
 | `/reautorizar` | `handle_reauth` | Genera el link de autorización de Google, sin importar si ya existía cuenta. Usado tanto para primera vez como para reconectar tras una revocación. |
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
+| `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
 | *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar. |
 

@@ -29,6 +29,19 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | 9 — Pruebas de extremo a extremo | ✅ Completa |
 | 10 — Empaquetado y despliegue final | ✅ Completa |
 
+## Mejoras post-MVP
+
+Ver `docs/fases/fase-11-plan-mejoras-post-mvp.md` para el plan completo y
+las decisiones de diseño validadas.
+
+| Fase | Estado |
+| --- | --- |
+| A — Migración de despliegue a Docker/ECR | ✅ Completa |
+| B — Categorías personalizadas por usuario (`/categorias`) | ✅ Completa |
+| C — Clasificación con spaCy + método de pago + `/corregir` | ⬜ Pendiente |
+| D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ⬜ Pendiente |
+| E — Resumen de gastos (`/resumen`) | ⬜ Pendiente |
+
 ## Comandos del bot (referencia rápida)
 
 | Comando | Qué hace |
@@ -36,5 +49,6 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | `/start` | Conecta la cuenta de Google (primera vez). Si ya existe una cuenta conectada, no crea un Sheet nuevo. |
 | `/reautorizar` | Reconecta el acceso a Google (ej. tras revocarlo) conservando el mismo Sheet. |
 | `/deshacer` | Borra el último gasto registrado. |
+| `/categorias` | Ver o administrar tus categorías personalizadas (listar, agregar, eliminar, renombrar). |
 | `/ayuda` | Muestra la lista de comandos disponibles. |
-| *(cualquier otro texto)* | Se interpreta como un gasto a registrar. |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (clasificación por categorías personalizadas: pendiente de Fase C). |

@@ -6,10 +6,22 @@ del usuario.
 
 ## Funciones
 
-### `save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id=0) -> None`
+### `save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id=0, categories=None) -> None`
 Guarda (o sobreescribe por completo) el registro del usuario. Se usa solo
 cuando el usuario **no existía antes** (primera autorización) — ver
-`handler.handle_oauth_callback`.
+`handler.handle_oauth_callback`. Si no se pasa `categories`, se usa
+`DEFAULT_CATEGORIES` (Fase B) — todo usuario nuevo queda con categorías
+precargadas desde el primer momento.
+
+### `save_categories(chat_id, categories: dict) -> None`
+Guarda/reemplaza el diccionario completo `{categoría: [palabras_clave]}`
+del usuario. Usado por el comando `/categorias` (Fase B) para agregar,
+eliminar y renombrar categorías.
+
+### `DEFAULT_CATEGORIES`
+Diccionario constante con el set inicial de categorías/palabras clave
+para usuarios nuevos (mismo contenido que el `CATEGORY_KEYWORDS` global
+que existía en `extraction/parser.py` antes de la Fase B).
 
 ### `get_user(chat_id: str) -> dict | None`
 Regresa el `Item` guardado para ese `chat_id`, o `None` si no existe (por

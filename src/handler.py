@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
 from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row, get_sheet_id
-from storage.dynamo_client import save_user, get_user, update_sheet_id, update_refresh_token
+from storage.dynamo_client import save_user, get_user, update_sheet_id, update_refresh_token, save_categories, DEFAULT_CATEGORIES
 from extraction.parser import extract_expense
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
@@ -23,6 +23,7 @@ HELP_TEXT = (
     "/start — conectar tu cuenta de Google (primera vez)\n"
     "/reautorizar — reconectar tu cuenta si el acceso expiró o lo revocaste\n"
     "/deshacer — borrar el último gasto registrado\n"
+    "/categorias — ver o administrar tus categorías personalizadas\n"
     "/ayuda — ver este mensaje\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
     "'Almuerzo $15' o 'Uber 80 pesos'."
@@ -74,6 +75,8 @@ def handle_telegram_webhook(event):
             handle_undo(chat_id)
         elif text == "/ayuda":
             send_message(chat_id, HELP_TEXT)
+        elif text == "/categorias" or text.startswith("/categorias "):
+            handle_categorias(chat_id, text)
         else:
             handle_expense_message(chat_id, text)
     except Exception as exc:  # noqa: BLE001
@@ -146,6 +149,140 @@ def handle_undo(chat_id):
         chat_id,
         f"🗑️ Deshecho: ${monto} — {categoria}\n({descripcion}, {fecha})",
     )
+
+
+def handle_categorias(chat_id, text):
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Antes de administrar categorías, autoriza tu cuenta con /start.")
+        return
+
+    categories = user.get("categories")
+    if not categories:
+        # Usuario de antes de la Fase B: se le precarga el set default y se
+        # le avisa, sin necesidad de reautorizar nada.
+        categories = dict(DEFAULT_CATEGORIES)
+        save_categories(str(chat_id), categories)
+        send_message(
+            chat_id,
+            "Este bot ahora usa categorías personalizadas por usuario. Te "
+            "precargué un set inicial (Comida, Transporte, Entretenimiento, "
+            "Salud, Servicios, Otros) — edítalas cuando quieras con "
+            "/categorias.",
+        )
+
+    subcommand, argument = _parse_categorias_command(text)
+
+    if subcommand == "":
+        _send_categories_list(chat_id, categories)
+
+    elif subcommand == "agregar":
+        if not argument:
+            send_message(chat_id, "Uso: /categorias agregar <nombre>")
+            return
+        if _find_category_key(categories, argument):
+            send_message(chat_id, f"Ya tienes una categoría llamada '{argument}'.")
+            return
+        categories[argument] = []
+        save_categories(str(chat_id), categories)
+        send_message(chat_id, f"✅ Categoría '{argument}' agregada.")
+
+    elif subcommand == "eliminar":
+        if not argument:
+            send_message(chat_id, "Uso: /categorias eliminar <nombre>")
+            return
+        key = _find_category_key(categories, argument)
+        if not key:
+            send_message(chat_id, f"No encontré una categoría llamada '{argument}'.")
+            return
+        if len(categories) <= 1:
+            send_message(chat_id, "No puedes eliminar tu única categoría restante.")
+            return
+        del categories[key]
+        save_categories(str(chat_id), categories)
+        send_message(
+            chat_id,
+            f"🗑️ Categoría '{key}' eliminada. Tus gastos ya registrados con "
+            "esa categoría no cambian, solo deja de sugerirse a futuro.",
+        )
+
+    elif subcommand == "renombrar":
+        if "," not in argument:
+            send_message(chat_id, "Uso: /categorias renombrar <vieja>, <nueva>")
+            return
+        vieja_raw, _, nueva_raw = argument.partition(",")
+        vieja = vieja_raw.strip()
+        nueva = nueva_raw.strip()
+        if not vieja or not nueva:
+            send_message(chat_id, "Uso: /categorias renombrar <vieja>, <nueva>")
+            return
+        key = _find_category_key(categories, vieja)
+        if not key:
+            send_message(chat_id, f"No encontré una categoría llamada '{vieja}'.")
+            return
+        if _find_category_key(categories, nueva):
+            send_message(
+                chat_id,
+                f"Ya existe una categoría llamada '{nueva}'. Elimina una de "
+                "las dos primero si quieres combinarlas.",
+            )
+            return
+        categories[nueva] = categories.pop(key)
+        save_categories(str(chat_id), categories)
+        send_message(
+            chat_id,
+            f"✅ '{key}' ahora se llama '{nueva}'. El historial ya registrado "
+            "en tu Sheet conserva el nombre viejo.",
+        )
+
+    else:
+        send_message(
+            chat_id,
+            "No reconocí ese subcomando de /categorias. Usa:\n"
+            "/categorias — ver tus categorías\n"
+            "/categorias agregar <nombre>\n"
+            "/categorias eliminar <nombre>\n"
+            "/categorias renombrar <vieja>, <nueva>",
+        )
+
+
+def _parse_categorias_command(text: str) -> tuple[str, str]:
+    """
+    Separa '/categorias <subcomando> <argumento>' en sus partes.
+    Regresa (subcomando_en_minusculas, argumento_sin_espacios_extra).
+    Si no hay subcomando, regresa ("", "").
+    """
+    parts = text.split(maxsplit=2)
+    if len(parts) == 1:
+        return "", ""
+    subcommand = parts[1].lower()
+    argument = parts[2].strip() if len(parts) > 2 else ""
+    return subcommand, argument
+
+
+def _find_category_key(categories: dict, name: str) -> str | None:
+    """Busca una categoría por nombre, sin importar mayúsculas/minúsculas. Regresa el nombre tal como está guardado, o None."""
+    lowered = name.strip().lower()
+    for key in categories:
+        if key.lower() == lowered:
+            return key
+    return None
+
+
+def _send_categories_list(chat_id, categories: dict):
+    lines = ["📂 Tus categorías:"]
+    for name, keywords in categories.items():
+        if keywords:
+            preview = ", ".join(keywords[:5])
+            extra = f" (+{len(keywords) - 5} más)" if len(keywords) > 5 else ""
+            lines.append(f"• {name}: {preview}{extra}")
+        else:
+            lines.append(f"• {name}: (sin palabras clave aún)")
+    lines.append("")
+    lines.append("Agregar: /categorias agregar <nombre>")
+    lines.append("Eliminar: /categorias eliminar <nombre>")
+    lines.append("Renombrar: /categorias renombrar <vieja>, <nueva>")
+    send_message(chat_id, "\n".join(lines))
 
 
 def handle_expense_message(chat_id, text):
