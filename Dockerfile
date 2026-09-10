@@ -23,7 +23,12 @@ RUN pip install -r requirements.txt
 # Modelo de español de spaCy (lematización, análisis gramatical y
 # vectores de palabras para matching semántico de categorías — Fase C).
 # ~70MB, sin problema dentro del límite de 10GB de imágenes de Lambda.
-RUN python -m spacy download es_core_news_md
+#
+# Se instala con una URL de wheel fija (no "spacy download es_core_news_md",
+# que resuelve dinámicamente "la versión compatible más reciente" y podría
+# cambiar sola con el tiempo) para que el build sea 100% reproducible,
+# igual que las versiones fijas en requirements.txt.
+RUN pip install https://github.com/explosion/spacy-models/releases/download/es_core_news_md-3.8.0/es_core_news_md-3.8.0-py3-none-any.whl
 
 # Copiar el código de la función.
 COPY src/ ${LAMBDA_TASK_ROOT}

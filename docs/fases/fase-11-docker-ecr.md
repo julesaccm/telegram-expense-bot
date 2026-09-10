@@ -36,6 +36,35 @@ función nueva.
   `cryptography`, `boto3` (ya incluido en la imagen base de Lambda, se
   deja explícito para fijar versión), y `spacy` (nuevo, ver abajo).
 
+## Versiones fijadas (a partir de esta actualización)
+
+Para evitar que un `pip install` futuro (cada `docker build` reinstala
+desde cero) traiga sin avisar una versión nueva incompatible —
+exactamente el tipo de problema que ya tuvimos con arquitecturas de
+Lambda— `requirements.txt` fija versiones exactas, no rangos:
+
+```
+cryptography==50.0.1
+boto3==1.43.90
+spacy==3.8.14
+```
+
+El modelo de spaCy también se fija por versión exacta, instalándolo desde
+la URL directa del wheel (`es_core_news_md-3.8.0`) en vez de `python -m
+spacy download es_core_news_md`, que resuelve dinámicamente "la versión
+compatible más reciente" — con la URL fija, el build es 100%
+reproducible sin importar cuándo se corra.
+
+Todas estas versiones se verificaron antes de fijarse: existen en
+PyPI/GitHub Releases (se confirmó con peticiones HTTP directas), y
+`pip install --dry-run` resuelve sin conflictos de dependencias entre
+ellas.
+
+**Mantenimiento futuro:** cuando se quiera actualizar alguna de estas
+versiones, hay que hacerlo a propósito (no automáticamente) — cambiar el
+número en `requirements.txt`/`Dockerfile`, reconstruir la imagen, y
+correr la checklist de pruebas antes de desplegar a producción.
+
 ## Por qué spaCy (y por qué ahora sí cabe)
 
 La Fase C (clasificación de categorías por palabras clave) necesita
