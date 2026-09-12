@@ -25,6 +25,13 @@ generan `lambda-deploy.zip` listo para subir.
 - [ ] Timeout de al menos **25 segundos** (llamadas de red a Google + hasta
       3 reintentos automáticos con backoff ante errores transitorios como
       503 — ver incidente documentado en `fase-09-pruebas.md`).
+- [ ] **Memoria de al menos 1024 MB** (desde la Fase C1: `spacy` +
+      `numpy`/`thinc`/`blis` necesitan bastante más RAM solo para
+      importarse que las dependencias anteriores. Con el default de
+      128/512 MB, el bot dejaba de responder por completo — ver
+      `docs/fases/fase-11-docker-ecr.md`, sección de memoria. En Lambda,
+      la memoria también determina el CPU asignado, así que poca memoria
+      afecta la velocidad de *todo*, no solo el uso de RAM).
 - [ ] Rol IAM (`telegram-expense-bot-lambda-role`) con únicamente:
       `AWSLambdaBasicExecutionRole` + permisos de DynamoDB sobre la tabla
       específica del proyecto.

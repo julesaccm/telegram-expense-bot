@@ -133,6 +133,34 @@ que actualizarla en IAM → Políticas → busca
 6. **Decomisionar la función vieja** (Lambda → la función `.zip` original
    → Eliminar), una vez confirmado que todo funciona.
 
+## Memoria de Lambda: incidente real y requisito actualizado
+
+**Síntoma:** tras desplegar C1/C2 (que agregan `spacy`), el bot dejó de
+responder por completo — ni siquiera `/ayuda` (que no hace nada pesado)
+respondía, y cuando lo hacía, tardaba 10+ segundos en vez de ser
+instantáneo.
+
+**Causa:** la función seguía en la memoria default de creación (128 o
+512 MB). `spacy` trae consigo `numpy`, `thinc`, `blis` — librerías de
+cómputo numérico que necesitan bastante más RAM solo para *importarse*
+(antes de siquiera cargar el modelo) que lo que usábamos antes
+(`cryptography` nada más). En Lambda, la memoria configurada también
+determina cuánto CPU se asigna — con poca memoria, no solo hay poco RAM,
+sino que **todo el cómputo se vuelve mucho más lento**, incluyendo
+operaciones que antes eran instantáneas.
+
+**Fix:** subir la memoria de la función a **1024 MB como mínimo**
+(Configuración → Configuración general → Editar). Confirmado con datos
+reales de CloudWatch: el uso real de memoria del proceso ronda 200-300
+MB, así que 1024 MB deja margen cómodo. Tras el cambio, el bot volvió a
+responder con la velocidad de antes.
+
+**Nota de costo:** contraintuitivamente, subir la memoria a veces
+**reduce** el costo total en vez de aumentarlo — Lambda cobra por
+memoria × duración, y si más memoria (más CPU) hace que la función
+termine mucho más rápido, la duración baja lo suficiente para compensar
+de sobra el memoria más alta.
+
 ## Flujo de actualización de código, de ahora en adelante
 
 Para cualquier cambio de código futuro, en vez de `scripts/deploy.sh`
