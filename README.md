@@ -48,7 +48,13 @@ cp .env.example .env   # completar valores
 ## Pruebas
 
 ```bash
+pip install -r requirements.txt        # incluye spacy (Fase C)
 pip install -r requirements-dev.txt
+
+# El modelo de spaCy no viene en requirements.txt (se instala aparte,
+# igual que en el Dockerfile, para fijar la versión exacta):
+pip install https://github.com/explosion/spacy-models/releases/download/es_core_news_sm-3.8.0/es_core_news_sm-3.8.0-py3-none-any.whl
+
 PYTHONPATH=src pytest tests/ -v          # Linux/Mac
 # $env:PYTHONPATH="src"; pytest tests/ -v   (Windows PowerShell)
 ```

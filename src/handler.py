@@ -8,15 +8,29 @@ Enruta dos tipos de solicitudes:
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
 from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row, get_sheet_id
-from storage.dynamo_client import save_user, get_user, update_sheet_id, update_refresh_token, save_categories, DEFAULT_CATEGORIES
+from storage.dynamo_client import (
+    save_user,
+    get_user,
+    update_sheet_id,
+    update_refresh_token,
+    save_categories,
+    save_pending_expense,
+    clear_pending_expense,
+    DEFAULT_CATEGORIES,
+)
 from extraction.parser import extract_expense
+from extraction.classifier import classify, learn
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+
+# Cuánto tiempo se espera la respuesta a "¿qué categoría es esto?" antes de
+# descartar el gasto a medias (ver docs/fases/fase-14-clasificacion-flujo.md).
+PENDING_EXPENSE_TIMEOUT_MINUTES = 20
 
 HELP_TEXT = (
     "Comandos disponibles:\n"
@@ -24,6 +38,7 @@ HELP_TEXT = (
     "/reautorizar — reconectar tu cuenta si el acceso expiró o lo revocaste\n"
     "/deshacer — borrar el último gasto registrado\n"
     "/categorias — ver o administrar tus categorías personalizadas\n"
+    "/cancelar — cancelar un gasto que quedó a medias esperando categoría\n"
     "/ayuda — ver este mensaje\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
     "'Almuerzo $15' o 'Uber 80 pesos'."
@@ -67,6 +82,17 @@ def handle_telegram_webhook(event):
     # duplicar el registro de un gasto. Siempre respondemos 200 a Telegram;
     # el error queda en CloudWatch Logs para diagnóstico.
     try:
+        is_other_command = (
+            text in {"/start", "/reautorizar", "/deshacer", "/ayuda"}
+            or text == "/categorias"
+            or text.startswith("/categorias ")
+        )
+        if is_other_command:
+            # Si mandas un comando reconocido mientras hay una pregunta de
+            # categoría pendiente, se cancela esa pregunta (no se queda
+            # "atorada" esperando algo que ya no vas a contestar).
+            _cancel_stale_pending(chat_id)
+
         if text == "/start":
             handle_start(chat_id)
         elif text == "/reautorizar":
@@ -77,6 +103,8 @@ def handle_telegram_webhook(event):
             send_message(chat_id, HELP_TEXT)
         elif text == "/categorias" or text.startswith("/categorias "):
             handle_categorias(chat_id, text)
+        elif text == "/cancelar":
+            handle_cancelar(chat_id)
         else:
             handle_expense_message(chat_id, text)
     except Exception as exc:  # noqa: BLE001
@@ -84,6 +112,23 @@ def handle_telegram_webhook(event):
         send_message(chat_id, "Ocurrió un error inesperado de mi lado. Intenta de nuevo en un momento.")
 
     return {"statusCode": 200, "body": json.dumps({"ok": True})}
+
+
+def _cancel_stale_pending(chat_id):
+    """Si hay un gasto a medias esperando categoría, lo descarta silenciosamente (con aviso breve)."""
+    user = get_user(str(chat_id))
+    if user and user.get("pending_expense"):
+        clear_pending_expense(str(chat_id))
+        send_message(chat_id, "(Cancelé el gasto que tenías a medias esperando categoría.)")
+
+
+def handle_cancelar(chat_id):
+    user = get_user(str(chat_id))
+    if not user or not user.get("pending_expense"):
+        send_message(chat_id, "No hay ningún gasto pendiente que cancelar.")
+        return
+    clear_pending_expense(str(chat_id))
+    send_message(chat_id, "Cancelado. Ese gasto no se registró.")
 
 
 def handle_start(chat_id):
@@ -157,19 +202,7 @@ def handle_categorias(chat_id, text):
         send_message(chat_id, "Antes de administrar categorías, autoriza tu cuenta con /start.")
         return
 
-    categories = user.get("categories")
-    if not categories:
-        # Usuario de antes de la Fase B: se le precarga el set default y se
-        # le avisa, sin necesidad de reautorizar nada.
-        categories = dict(DEFAULT_CATEGORIES)
-        save_categories(str(chat_id), categories)
-        send_message(
-            chat_id,
-            "Este bot ahora usa categorías personalizadas por usuario. Te "
-            "precargué un set inicial (Comida, Transporte, Entretenimiento, "
-            "Salud, Servicios, Otros) — edítalas cuando quieras con "
-            "/categorias.",
-        )
+    categories = _get_or_seed_categories(chat_id, user)
 
     subcommand, argument = _parse_categorias_command(text)
 
@@ -246,6 +279,26 @@ def handle_categorias(chat_id, text):
         )
 
 
+def _get_or_seed_categories(chat_id, user: dict) -> dict:
+    """
+    Regresa las categorías del usuario. Si no tenía (usuario de antes de
+    la Fase B), le precarga el set default, lo guarda, y le avisa —
+    compartido entre /categorias y el registro normal de gastos.
+    """
+    categories = user.get("categories")
+    if not categories:
+        categories = dict(DEFAULT_CATEGORIES)
+        save_categories(str(chat_id), categories)
+        send_message(
+            chat_id,
+            "Este bot ahora usa categorías personalizadas por usuario. Te "
+            "precargué un set inicial (Comida, Transporte, Entretenimiento, "
+            "Salud, Servicios, Otros) — edítalas cuando quieras con "
+            "/categorias.",
+        )
+    return categories
+
+
 def _parse_categorias_command(text: str) -> tuple[str, str]:
     """
     Separa '/categorias <subcomando> <argumento>' en sus partes.
@@ -286,7 +339,6 @@ def _send_categories_list(chat_id, categories: dict):
 
 
 def handle_expense_message(chat_id, text):
-    # 1. El usuario debe haber autorizado antes con /start.
     user = get_user(str(chat_id))
     if not user:
         send_message(
@@ -296,7 +348,20 @@ def handle_expense_message(chat_id, text):
         )
         return
 
-    # 2. Intentar extraer monto y categoría del mensaje.
+    # 1. ¿Hay una pregunta de categoría pendiente? Si sí, este mensaje se
+    # interpreta SIEMPRE como la respuesta (a menos que ya haya expirado).
+    pending = user.get("pending_expense")
+    if pending:
+        if _pending_is_valid(pending):
+            _resolve_pending_category(chat_id, user, pending, answer=text)
+            return
+        else:
+            # Expiró sin respuesta: se descarta en silencio y este mensaje
+            # se procesa como un gasto nuevo, no como una respuesta vieja.
+            clear_pending_expense(str(chat_id))
+
+    # 2. Extraer el monto (reutiliza extract_expense de la Fase 6 solo
+    # para esto — la categorización ya no viene de ahí, es el classifier).
     expense = extract_expense(text)
     if not expense:
         send_message(
@@ -307,14 +372,66 @@ def handle_expense_message(chat_id, text):
         )
         return
 
-    # 3. Refrescar el access token con el refresh token guardado (cifrado).
+    amount = expense["amount"]
+    description = expense["description"]
+
+    # 3. Clasificar con el diccionario de categorías del propio usuario.
+    categories = _get_or_seed_categories(chat_id, user)
+    category = classify(description, categories)
+
+    if category:
+        # Coincidencia encontrada: se registra de inmediato, un solo mensaje.
+        _finish_registering_expense(chat_id, user, amount, category, description)
+        return
+
+    # 4. Sin coincidencia ("cae en Otros"): se pregunta una sola vez.
+    save_pending_expense(str(chat_id), amount, description, datetime.now(timezone.utc).isoformat())
+    existing_names = ", ".join(categories.keys()) if categories else "(ninguna todavía)"
+    send_message(
+        chat_id,
+        f"¿Qué categoría es este gasto de ${amount:.2f}?\n"
+        f"Tus categorías: {existing_names}\n"
+        "Escribe el nombre de una existente, o una nueva (se crea sola). "
+        "Manda /cancelar si no quieres registrar este gasto.",
+    )
+
+
+def _pending_is_valid(pending: dict) -> bool:
+    """Verifica que el gasto pendiente no haya expirado (timeout sin respuesta)."""
+    try:
+        created_at = datetime.fromisoformat(pending["created_at"])
+    except (KeyError, ValueError, TypeError):
+        return False
+    age = datetime.now(timezone.utc) - created_at
+    return age <= timedelta(minutes=PENDING_EXPENSE_TIMEOUT_MINUTES)
+
+
+def _resolve_pending_category(chat_id, user, pending, answer: str):
+    answer = answer.strip()
+    if not answer:
+        send_message(chat_id, "¿Qué categoría le pongo a ese gasto? Escribe un nombre (uno nuevo está bien).")
+        return
+
+    categories = _get_or_seed_categories(chat_id, user)
+    category = _find_category_key(categories, answer) or answer  # si no existe, se crea con ese nombre
+
+    amount = float(pending["amount"])  # DynamoDB regresa Decimal, se convierte antes de usarlo
+    description = pending["description"]
+
+    learn(categories, description, category)
+    save_categories(str(chat_id), categories)
+    clear_pending_expense(str(chat_id))
+
+    _finish_registering_expense(chat_id, user, amount, category, description)
+
+
+def _finish_registering_expense(chat_id, user, amount, category, description):
     access_token = _get_valid_access_token(chat_id, user)
     if not access_token:
         return  # _get_valid_access_token ya le avisó al usuario qué pasó
 
-    # 4. Escribir el gasto en el Sheet del usuario.
     fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    row = [fecha, expense["amount"], expense["category"], expense["description"]]
+    row = [fecha, amount, category, description]
 
     try:
         append_expense_row(access_token, user["spreadsheet_id"], row)
@@ -325,8 +442,7 @@ def handle_expense_message(chat_id, text):
 
     send_message(
         chat_id,
-        f"✅ Registrado: ${expense['amount']:.2f} — {expense['category']}\n"
-        f"({expense['description']})",
+        f"✅ Registrado: ${amount:.2f} — {category}\n({description})",
     )
 
 

@@ -20,8 +20,14 @@ de Telegram.
 | `/reautorizar` | `handle_reauth` | Genera el link de autorización de Google, sin importar si ya existía cuenta. Usado tanto para primera vez como para reconectar tras una revocación. |
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
 | `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
+| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría, Fase C2) sin registrarlo. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
-| *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar. |
+| *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
+
+Si llega uno de los comandos reconocidos de la tabla (excepto `/cancelar`,
+que maneja su propio mensaje) mientras hay un gasto pendiente, se cancela
+automáticamente ese pendiente (con aviso breve) antes de ejecutar el
+comando — ver `_cancel_stale_pending`.
 
 Todo el bloque de enrutamiento de comandos está envuelto en un
 `try/except` general: si algo inesperado falla, se loguea en CloudWatch y
@@ -64,14 +70,43 @@ usado tanto por `/start` (primera vez) como por `/reautorizar`
 
 ### `handle_expense_message(chat_id, text)`
 1. Requiere que el usuario ya exista.
-2. Llama a `extraction.parser.extract_expense`. Si no se pudo interpretar
-   el mensaje, pide reformular.
-3. Obtiene un access token vigente vía `_get_valid_access_token`.
-4. Escribe la fila en el Sheet con `append_expense_row` y confirma al
-   usuario.
+2. Si hay un gasto pendiente vigente (esperando categoría, Fase C2), este
+   mensaje se trata como su respuesta — ver `_resolve_pending_category`.
+   Si el pendiente ya expiró (> `PENDING_EXPENSE_TIMEOUT_MINUTES`), se
+   descarta en silencio y se sigue como gasto nuevo.
+3. Llama a `extraction.parser.extract_expense` **solo para el monto y la
+   descripción** (la categorización ya no viene de ahí desde la Fase C).
+   Si no se pudo interpretar el monto, pide reformular.
+4. Llama a `extraction.classifier.classify` con las categorías del
+   usuario (`_get_or_seed_categories`). Si encuentra coincidencia, se
+   registra de inmediato (`_finish_registering_expense`). Si no, guarda
+   un gasto pendiente (`save_pending_expense`) y pregunta la categoría
+   **una sola vez**.
+
+### `_resolve_pending_category(chat_id, user, pending, answer)`
+Resuelve la respuesta a la pregunta de categoría pendiente: busca si
+`answer` coincide con una categoría existente (si no, la crea con ese
+nombre), enseña las palabras clave del gasto original con
+`extraction.classifier.learn`, limpia el pendiente, y termina el
+registro.
+
+### `_finish_registering_expense(chat_id, user, amount, category, description)`
+Paso final compartido: obtiene un access token vigente, escribe la fila
+en el Sheet, y confirma al usuario. Usado tanto por el camino directo
+(match inmediato) como por el que pasó por la pregunta pendiente.
+
+### `_pending_is_valid(pending) -> bool`
+Compara `pending["created_at"]` contra
+`PENDING_EXPENSE_TIMEOUT_MINUTES` (20 minutos) para decidir si el
+pendiente sigue vigente o ya expiró.
+
+### `_cancel_stale_pending(chat_id)`
+Si hay un gasto pendiente, lo descarta con un aviso breve. Se llama antes
+de ejecutar cualquier comando reconocido (excepto `/cancelar`), para que
+un pendiente viejo no interfiera con el uso normal del bot.
 
 ### `_get_valid_access_token(chat_id, user) -> str | None`
-Función compartida por `handle_undo` y `handle_expense_message`: descifra
+Función compartida por `handle_undo` y `_finish_registering_expense`: descifra
 el refresh token guardado y lo cambia por un access token vigente. Si
 falla (token expirado o revocado desde la cuenta de Google del usuario),
 le avisa al usuario que use `/reautorizar` (nunca `/start`, para no
