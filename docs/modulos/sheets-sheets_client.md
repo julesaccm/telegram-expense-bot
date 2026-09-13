@@ -5,7 +5,8 @@ para crear el Sheet del usuario, escribir gastos, y borrar el último
 registro (`/deshacer`).
 
 ## Constantes
-- `HEADERS_ROW = ["Fecha", "Monto", "Categoría", "Descripción"]`
+- `HEADERS_ROW = ["Fecha", "Monto", "Categoría", "Descripción", "Método de pago"]`
+  (5 columnas desde la Fase C3; antes eran 4)
 
 ## Funciones
 
@@ -19,12 +20,21 @@ registro (`/deshacer`).
    regresaba `spreadsheet_id`, se agregó `sheet_id` al implementar
    `/deshacer`).
 
+### `ensure_payment_method_column(access_token, spreadsheet_id) -> None`
+Migración del esquema viejo de 4 columnas (Fase C3): revisa el
+encabezado real de la fila 1 y lo actualiza a `HEADERS_ROW` si no
+incluye ya "Método de pago" en la posición correcta. Idempotente. Se
+llama desde `handler._finish_registering_expense` **una sola vez por
+usuario** (con el flag `sheet_migrated` en DynamoDB), no en cada gasto.
+
 ### `append_expense_row(access_token: str, spreadsheet_id: str, row: list) -> None`
-Agrega una fila al final de la hoja "Gastos".
+Agrega una fila al final de la hoja "Gastos" (rango `A1:E1`, 5 columnas
+desde la Fase C3).
 
 ### `delete_last_row(access_token, spreadsheet_id, sheet_id) -> list | None`
 Borra la última fila de datos (nunca el encabezado):
-1. Lee todos los valores de la columna A:D.
+1. Lee todos los valores de la columna A:E (antes A:D, ampliado en la
+   Fase C3 para incluir el método de pago).
 2. Si solo hay encabezado (o nada), regresa `None` sin hacer ningún
    cambio.
 3. Si hay datos, borra la última fila vía `batchUpdate` +

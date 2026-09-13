@@ -9,7 +9,7 @@ import urllib.request
 from common.http_client import urlopen_with_retries
 
 SHEETS_API_URL = "https://sheets.googleapis.com/v4/spreadsheets"
-HEADERS_ROW = ["Fecha", "Monto", "Categoría", "Descripción"]
+HEADERS_ROW = ["Fecha", "Monto", "Categoría", "Descripción", "Método de pago"]
 
 
 def _request(url: str, access_token: str, method: str = "GET", body: dict = None) -> dict:
@@ -51,16 +51,33 @@ def create_expense_sheet(access_token: str) -> tuple[str, int]:
     spreadsheet_id = created["spreadsheetId"]
     sheet_id = created["sheets"][0]["properties"]["sheetId"]
 
-    update_url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:D1?valueInputOption=RAW"
+    update_url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:E1?valueInputOption=RAW"
     _request(update_url, access_token, method="PUT", body={"values": [HEADERS_ROW]})
 
     return spreadsheet_id, sheet_id
 
 
+def ensure_payment_method_column(access_token: str, spreadsheet_id: str) -> None:
+    """
+    Migración del esquema viejo de 4 columnas (sin "Método de pago"):
+    revisa el encabezado real y lo actualiza si hace falta. Idempotente
+    — si ya está migrado, no hace ningún cambio.
+    """
+    url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:E1"
+    data = _request(url, access_token, method="GET")
+    current_header = (data.get("values") or [[]])[0]
+
+    if len(current_header) >= 5 and current_header[4] == "Método de pago":
+        return  # ya migrado, nada que hacer
+
+    update_url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:E1?valueInputOption=RAW"
+    _request(update_url, access_token, method="PUT", body={"values": [HEADERS_ROW]})
+
+
 def append_expense_row(access_token: str, spreadsheet_id: str, row: list) -> None:
     """Agrega una fila de gasto al final del Sheet."""
     append_url = (
-        f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:D1:append"
+        f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A1:E1:append"
         "?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
     )
     _request(append_url, access_token, method="POST", body={"values": [row]})
@@ -72,7 +89,7 @@ def delete_last_row(access_token: str, spreadsheet_id: str, sheet_id: int) -> li
     Regresa la fila borrada (para confirmarle al usuario qué se deshizo),
     o None si no había ningún gasto registrado todavía.
     """
-    values_url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A:D"
+    values_url = f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A:E"
     data = _request(values_url, access_token, method="GET")
     rows = data.get("values", [])
 

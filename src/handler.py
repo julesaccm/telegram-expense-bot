@@ -12,7 +12,13 @@ from datetime import datetime, timezone, timedelta
 
 from telegram.bot import send_message
 from oauth import google_oauth, encryption
-from sheets.sheets_client import create_expense_sheet, append_expense_row, delete_last_row, get_sheet_id
+from sheets.sheets_client import (
+    create_expense_sheet,
+    append_expense_row,
+    delete_last_row,
+    get_sheet_id,
+    ensure_payment_method_column,
+)
 from storage.dynamo_client import (
     save_user,
     get_user,
@@ -21,15 +27,18 @@ from storage.dynamo_client import (
     save_categories,
     save_pending_expense,
     clear_pending_expense,
+    save_default_payment_method,
+    mark_sheet_migrated,
     DEFAULT_CATEGORIES,
 )
 from extraction.parser import extract_expense
 from extraction.classifier import classify, learn
+from extraction.payment import detect_payment_method, normalize_payment_answer
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
 
-# Cuánto tiempo se espera la respuesta a "¿qué categoría es esto?" antes de
-# descartar el gasto a medias (ver docs/fases/fase-14-clasificacion-flujo.md).
+# Cuánto tiempo se espera la respuesta a una pregunta pendiente (categoría
+# o método de pago) antes de descartar el gasto a medias.
 PENDING_EXPENSE_TIMEOUT_MINUTES = 20
 
 HELP_TEXT = (
@@ -38,10 +47,11 @@ HELP_TEXT = (
     "/reautorizar — reconectar tu cuenta si el acceso expiró o lo revocaste\n"
     "/deshacer — borrar el último gasto registrado\n"
     "/categorias — ver o administrar tus categorías personalizadas\n"
-    "/cancelar — cancelar un gasto que quedó a medias esperando categoría\n"
+    "/pago — ver o configurar tu método de pago por default\n"
+    "/cancelar — cancelar un gasto que quedó a medias esperando una respuesta\n"
     "/ayuda — ver este mensaje\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
-    "'Almuerzo $15' o 'Uber 80 pesos'."
+    "'Almuerzo $15' o 'Uber 80 pesos con tarjeta'."
 )
 
 
@@ -86,11 +96,14 @@ def handle_telegram_webhook(event):
             text in {"/start", "/reautorizar", "/deshacer", "/ayuda"}
             or text == "/categorias"
             or text.startswith("/categorias ")
+            or text == "/pago"
+            or text.startswith("/pago ")
         )
         if is_other_command:
-            # Si mandas un comando reconocido mientras hay una pregunta de
-            # categoría pendiente, se cancela esa pregunta (no se queda
-            # "atorada" esperando algo que ya no vas a contestar).
+            # Si mandas un comando reconocido mientras hay una pregunta
+            # pendiente (categoría o método de pago), se cancela esa
+            # pregunta (no se queda "atorada" esperando algo que ya no
+            # vas a contestar).
             _cancel_stale_pending(chat_id)
 
         if text == "/start":
@@ -103,6 +116,8 @@ def handle_telegram_webhook(event):
             send_message(chat_id, HELP_TEXT)
         elif text == "/categorias" or text.startswith("/categorias "):
             handle_categorias(chat_id, text)
+        elif text == "/pago" or text.startswith("/pago "):
+            handle_pago(chat_id, text)
         elif text == "/cancelar":
             handle_cancelar(chat_id)
         else:
@@ -115,11 +130,11 @@ def handle_telegram_webhook(event):
 
 
 def _cancel_stale_pending(chat_id):
-    """Si hay un gasto a medias esperando categoría, lo descarta silenciosamente (con aviso breve)."""
+    """Si hay una pregunta pendiente (categoría o método de pago), la descarta silenciosamente (con aviso breve)."""
     user = get_user(str(chat_id))
     if user and user.get("pending_expense"):
         clear_pending_expense(str(chat_id))
-        send_message(chat_id, "(Cancelé el gasto que tenías a medias esperando categoría.)")
+        send_message(chat_id, "(Cancelé el gasto que tenías a medias esperando tu respuesta.)")
 
 
 def handle_cancelar(chat_id):
@@ -129,6 +144,45 @@ def handle_cancelar(chat_id):
         return
     clear_pending_expense(str(chat_id))
     send_message(chat_id, "Cancelado. Ese gasto no se registró.")
+
+
+def handle_pago(chat_id, text):
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Antes de configurar el método de pago, autoriza tu cuenta con /start.")
+        return
+
+    parts = text.split(maxsplit=2)
+
+    if len(parts) == 1:
+        current = user.get("default_payment_method")
+        if current:
+            send_message(
+                chat_id,
+                f"Tu método de pago por default es: {current}.\n"
+                "Para cambiarlo: /pago default efectivo (o tarjeta)",
+            )
+        else:
+            send_message(
+                chat_id,
+                "No tienes un método de pago por default configurado todavía "
+                "— se te preguntará la primera vez que haga falta y se "
+                "guardará tu respuesta.\n"
+                "También puedes configurarlo ahora: /pago default efectivo (o tarjeta)",
+            )
+        return
+
+    subcommand = parts[1].lower()
+    if subcommand == "default" and len(parts) > 2:
+        method = normalize_payment_answer(parts[2])
+        if not method:
+            send_message(chat_id, "No reconocí esa opción. Usa: /pago default efectivo (o tarjeta)")
+            return
+        save_default_payment_method(str(chat_id), method)
+        send_message(chat_id, f"✅ Tu método de pago por default ahora es: {method}")
+        return
+
+    send_message(chat_id, "Uso: /pago (ver tu default) o /pago default efectivo|tarjeta")
 
 
 def handle_start(chat_id):
@@ -189,10 +243,11 @@ def handle_undo(chat_id):
         send_message(chat_id, "No hay ningún gasto registrado todavía que deshacer.")
         return
 
-    fecha, monto, categoria, descripcion = (deleted_row + ["", "", "", ""])[:4]
+    fecha, monto, categoria, descripcion, metodo_pago = (deleted_row + [""] * 5)[:5]
+    metodo_str = f" ({metodo_pago})" if metodo_pago else ""
     send_message(
         chat_id,
-        f"🗑️ Deshecho: ${monto} — {categoria}\n({descripcion}, {fecha})",
+        f"🗑️ Deshecho: ${monto} — {categoria}{metodo_str}\n({descripcion}, {fecha})",
     )
 
 
@@ -348,12 +403,13 @@ def handle_expense_message(chat_id, text):
         )
         return
 
-    # 1. ¿Hay una pregunta de categoría pendiente? Si sí, este mensaje se
-    # interpreta SIEMPRE como la respuesta (a menos que ya haya expirado).
+    # 1. ¿Hay una pregunta pendiente (categoría o método de pago)? Si sí,
+    # este mensaje se interpreta SIEMPRE como la respuesta (a menos que
+    # ya haya expirado).
     pending = user.get("pending_expense")
     if pending:
         if _pending_is_valid(pending):
-            _resolve_pending_category(chat_id, user, pending, answer=text)
+            _resolve_pending_step(chat_id, user, pending, answer=text)
             return
         else:
             # Expiró sin respuesta: se descarta en silencio y este mensaje
@@ -379,25 +435,58 @@ def handle_expense_message(chat_id, text):
     categories = _get_or_seed_categories(chat_id, user)
     category = classify(description, categories)
 
-    if category:
-        # Coincidencia encontrada: se registra de inmediato, un solo mensaje.
-        _finish_registering_expense(chat_id, user, amount, category, description)
+    if not category:
+        # Sin coincidencia ("cae en Otros"): se pregunta una sola vez.
+        save_pending_expense(
+            str(chat_id), amount, description,
+            datetime.now(timezone.utc).isoformat(), step="categoria",
+        )
+        existing_names = ", ".join(categories.keys()) if categories else "(ninguna todavía)"
+        send_message(
+            chat_id,
+            f"¿Qué categoría es este gasto de ${amount:.2f}?\n"
+            f"Tus categorías: {existing_names}\n"
+            "Escribe el nombre de una existente, o una nueva (se crea sola). "
+            "Manda /cancelar si no quieres registrar este gasto.",
+        )
         return
 
-    # 4. Sin coincidencia ("cae en Otros"): se pregunta una sola vez.
-    save_pending_expense(str(chat_id), amount, description, datetime.now(timezone.utc).isoformat())
-    existing_names = ", ".join(categories.keys()) if categories else "(ninguna todavía)"
+    _resolve_payment_and_finish(chat_id, user, amount, category, description)
+
+
+def _resolve_payment_and_finish(chat_id, user, amount, category, description):
+    """
+    Resuelve el método de pago (Fase C3) y termina el registro:
+    1. Si el mensaje lo menciona explícitamente -> se usa directo.
+    2. Si no, pero el usuario ya tiene un default -> se usa ese, sin preguntar.
+    3. Si no hay ni mención ni default -> se pregunta una sola vez, y esa
+       respuesta se guarda como default para la próxima.
+    """
+    mentioned_method = detect_payment_method(description)
+    if mentioned_method:
+        _finish_registering_expense(chat_id, user, amount, category, description, mentioned_method)
+        return
+
+    default_method = user.get("default_payment_method")
+    if default_method:
+        _finish_registering_expense(chat_id, user, amount, category, description, default_method)
+        return
+
+    # Ni mención ni default: se pregunta, guardando ya la categoría resuelta.
+    save_pending_expense(
+        str(chat_id), amount, description,
+        datetime.now(timezone.utc).isoformat(), step="metodo_pago", category=category,
+    )
     send_message(
         chat_id,
-        f"¿Qué categoría es este gasto de ${amount:.2f}?\n"
-        f"Tus categorías: {existing_names}\n"
-        "Escribe el nombre de una existente, o una nueva (se crea sola). "
-        "Manda /cancelar si no quieres registrar este gasto.",
+        f"¿Este gasto de ${amount:.2f} ({category}) fue en Efectivo o Tarjeta?\n"
+        "Lo voy a recordar como tu opción por default para la próxima "
+        "(puedes cambiarlo luego con /pago).",
     )
 
 
 def _pending_is_valid(pending: dict) -> bool:
-    """Verifica que el gasto pendiente no haya expirado (timeout sin respuesta)."""
+    """Verifica que la pregunta pendiente no haya expirado (timeout sin respuesta)."""
     try:
         created_at = datetime.fromisoformat(pending["created_at"])
     except (KeyError, ValueError, TypeError):
@@ -406,32 +495,64 @@ def _pending_is_valid(pending: dict) -> bool:
     return age <= timedelta(minutes=PENDING_EXPENSE_TIMEOUT_MINUTES)
 
 
-def _resolve_pending_category(chat_id, user, pending, answer: str):
-    answer = answer.strip()
-    if not answer:
-        send_message(chat_id, "¿Qué categoría le pongo a ese gasto? Escribe un nombre (uno nuevo está bien).")
-        return
-
-    categories = _get_or_seed_categories(chat_id, user)
-    category = _find_category_key(categories, answer) or answer  # si no existe, se crea con ese nombre
-
+def _resolve_pending_step(chat_id, user, pending, answer: str):
+    step = pending.get("step", "categoria")  # compatibilidad con pendientes de antes de la Fase C3
     amount = float(pending["amount"])  # DynamoDB regresa Decimal, se convierte antes de usarlo
     description = pending["description"]
 
-    learn(categories, description, category)
-    save_categories(str(chat_id), categories)
+    if step == "categoria":
+        answer = answer.strip()
+        if not answer:
+            send_message(chat_id, "¿Qué categoría le pongo a ese gasto? Escribe un nombre (uno nuevo está bien).")
+            return
+
+        categories = _get_or_seed_categories(chat_id, user)
+        category = _find_category_key(categories, answer) or answer  # si no existe, se crea con ese nombre
+
+        learn(categories, description, category)
+        save_categories(str(chat_id), categories)
+        clear_pending_expense(str(chat_id))
+
+        _resolve_payment_and_finish(chat_id, user, amount, category, description)
+        return
+
+    if step == "metodo_pago":
+        method = normalize_payment_answer(answer)
+        if not method:
+            send_message(chat_id, "No reconocí esa opción. Responde 'efectivo' o 'tarjeta'.")
+            return
+
+        category = pending.get("category", "Otros")
+        save_default_payment_method(str(chat_id), method)
+        clear_pending_expense(str(chat_id))
+
+        _finish_registering_expense(chat_id, user, amount, category, description, method)
+        return
+
+    # step desconocido (no debería pasar): se descarta por seguridad.
+    print(f"pending_expense con step desconocido: {step!r}")
     clear_pending_expense(str(chat_id))
+    send_message(chat_id, "Tuve un problema con tu gasto pendiente. Intenta registrarlo de nuevo.")
 
-    _finish_registering_expense(chat_id, user, amount, category, description)
 
-
-def _finish_registering_expense(chat_id, user, amount, category, description):
+def _finish_registering_expense(chat_id, user, amount, category, description, payment_method):
     access_token = _get_valid_access_token(chat_id, user)
     if not access_token:
         return  # _get_valid_access_token ya le avisó al usuario qué pasó
 
+    if not user.get("sheet_migrated"):
+        # Migración del esquema viejo de 4 columnas (Fase C3): se hace una
+        # sola vez por usuario, no en cada gasto.
+        try:
+            ensure_payment_method_column(access_token, user["spreadsheet_id"])
+            mark_sheet_migrated(str(chat_id))
+        except Exception as exc:  # noqa: BLE001
+            print(f"No se pudo migrar el encabezado del Sheet a 5 columnas: {exc}")
+            # No se detiene el registro por esto — en el peor caso, la
+            # columna de método de pago queda sin encabezado esta vez.
+
     fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    row = [fecha, amount, category, description]
+    row = [fecha, amount, category, description, payment_method]
 
     try:
         append_expense_row(access_token, user["spreadsheet_id"], row)
@@ -442,7 +563,7 @@ def _finish_registering_expense(chat_id, user, amount, category, description):
 
     send_message(
         chat_id,
-        f"✅ Registrado: ${amount:.2f} — {category}\n({description})",
+        f"✅ Registrado: ${amount:.2f} — {category} ({payment_method})\n({description})",
     )
 
 

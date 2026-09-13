@@ -48,7 +48,7 @@ las decisiones de diseño validadas.
 | --- | --- |
 | C1 — Motor de clasificación con spaCy (aislado, sin tocar handler.py) | ✅ Completa |
 | C2 — Integrar al flujo de registro (pregunta única, aprendizaje, `/cancelar`, timeout) | ✅ Completa |
-| C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ⬜ Pendiente |
+| C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ✅ Completa |
 | C4 — `/corregir` + reintento automático tras `/reautorizar` | ⬜ Pendiente |
 
 ## Comandos del bot (referencia rápida)
@@ -59,6 +59,7 @@ las decisiones de diseño validadas.
 | `/reautorizar` | Reconecta el acceso a Google (ej. tras revocarlo) conservando el mismo Sheet. |
 | `/deshacer` | Borra el último gasto registrado. |
 | `/categorias` | Ver o administrar tus categorías personalizadas (listar, agregar, eliminar, renombrar). |
-| `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría. |
+| `/pago` | Ver o configurar tu método de pago por default (Efectivo/Tarjeta). |
+| `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría o el método de pago. |
 | `/ayuda` | Muestra la lista de comandos disponibles. |
-| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una categoría pendiente, si hay una). Clasificación automática con spaCy: pregunta una vez si es una categoría nueva, y aprende para la próxima. |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una pregunta pendiente, si hay una). Clasificación automática con spaCy y detección de método de pago: pregunta solo cuando hace falta, y aprende/recuerda para la próxima. |
