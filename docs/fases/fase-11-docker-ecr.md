@@ -36,6 +36,35 @@ función nueva.
   `cryptography`, `boto3` (ya incluido en la imagen base de Lambda, se
   deja explícito para fijar versión), y `spacy` (nuevo, ver abajo).
 
+## Versiones fijadas (a partir de esta actualización)
+
+Para evitar que un `pip install` futuro (cada `docker build` reinstala
+desde cero) traiga sin avisar una versión nueva incompatible —
+exactamente el tipo de problema que ya tuvimos con arquitecturas de
+Lambda— `requirements.txt` fija versiones exactas, no rangos:
+
+```
+cryptography==50.0.1
+boto3==1.43.90
+spacy==3.8.14
+```
+
+El modelo de spaCy también se fija por versión exacta, instalándolo desde
+la URL directa del wheel (`es_core_news_md-3.8.0`) en vez de `python -m
+spacy download es_core_news_md`, que resuelve dinámicamente "la versión
+compatible más reciente" — con la URL fija, el build es 100%
+reproducible sin importar cuándo se corra.
+
+Todas estas versiones se verificaron antes de fijarse: existen en
+PyPI/GitHub Releases (se confirmó con peticiones HTTP directas), y
+`pip install --dry-run` resuelve sin conflictos de dependencias entre
+ellas.
+
+**Mantenimiento futuro:** cuando se quiera actualizar alguna de estas
+versiones, hay que hacerlo a propósito (no automáticamente) — cambiar el
+número en `requirements.txt`/`Dockerfile`, reconstruir la imagen, y
+correr la checklist de pruebas antes de desplegar a producción.
+
 ## Por qué spaCy (y por qué ahora sí cabe)
 
 La Fase C (clasificación de categorías por palabras clave) necesita
@@ -103,6 +132,34 @@ que actualizarla en IAM → Políticas → busca
 
 6. **Decomisionar la función vieja** (Lambda → la función `.zip` original
    → Eliminar), una vez confirmado que todo funciona.
+
+## Memoria de Lambda: incidente real y requisito actualizado
+
+**Síntoma:** tras desplegar C1/C2 (que agregan `spacy`), el bot dejó de
+responder por completo — ni siquiera `/ayuda` (que no hace nada pesado)
+respondía, y cuando lo hacía, tardaba 10+ segundos en vez de ser
+instantáneo.
+
+**Causa:** la función seguía en la memoria default de creación (128 o
+512 MB). `spacy` trae consigo `numpy`, `thinc`, `blis` — librerías de
+cómputo numérico que necesitan bastante más RAM solo para *importarse*
+(antes de siquiera cargar el modelo) que lo que usábamos antes
+(`cryptography` nada más). En Lambda, la memoria configurada también
+determina cuánto CPU se asigna — con poca memoria, no solo hay poco RAM,
+sino que **todo el cómputo se vuelve mucho más lento**, incluyendo
+operaciones que antes eran instantáneas.
+
+**Fix:** subir la memoria de la función a **1024 MB como mínimo**
+(Configuración → Configuración general → Editar). Confirmado con datos
+reales de CloudWatch: el uso real de memoria del proceso ronda 200-300
+MB, así que 1024 MB deja margen cómodo. Tras el cambio, el bot volvió a
+responder con la velocidad de antes.
+
+**Nota de costo:** contraintuitivamente, subir la memoria a veces
+**reduce** el costo total en vez de aumentarlo — Lambda cobra por
+memoria × duración, y si más memoria (más CPU) hace que la función
+termine mucho más rápido, la duración baja lo suficiente para compensar
+de sobra el memoria más alta.
 
 ## Flujo de actualización de código, de ahora en adelante
 

@@ -29,6 +29,28 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | 9 — Pruebas de extremo a extremo | ✅ Completa |
 | 10 — Empaquetado y despliegue final | ✅ Completa |
 
+## Mejoras post-MVP
+
+Ver `docs/fases/fase-11-plan-mejoras-post-mvp.md` para el plan completo y
+las decisiones de diseño validadas.
+
+| Fase | Estado |
+| --- | --- |
+| A — Migración de despliegue a Docker/ECR | ✅ Completa |
+| B — Categorías personalizadas por usuario (`/categorias`) | ✅ Completa |
+| C — Clasificación con spaCy + método de pago + `/corregir` | 🔶 En progreso (ver subfases abajo) |
+| D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ⬜ Pendiente |
+| E — Resumen de gastos (`/resumen`) | ⬜ Pendiente |
+
+### Subfases de la Fase C
+
+| Subfase | Estado |
+| --- | --- |
+| C1 — Motor de clasificación con spaCy (aislado, sin tocar handler.py) | ✅ Completa |
+| C2 — Integrar al flujo de registro (pregunta única, aprendizaje, `/cancelar`, timeout) | ✅ Completa |
+| C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ⬜ Pendiente |
+| C4 — `/corregir` + reintento automático tras `/reautorizar` | ⬜ Pendiente |
+
 ## Comandos del bot (referencia rápida)
 
 | Comando | Qué hace |
@@ -36,5 +58,7 @@ cada fase, los comandos usados, y qué hace cada módulo del código.
 | `/start` | Conecta la cuenta de Google (primera vez). Si ya existe una cuenta conectada, no crea un Sheet nuevo. |
 | `/reautorizar` | Reconecta el acceso a Google (ej. tras revocarlo) conservando el mismo Sheet. |
 | `/deshacer` | Borra el último gasto registrado. |
+| `/categorias` | Ver o administrar tus categorías personalizadas (listar, agregar, eliminar, renombrar). |
+| `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría. |
 | `/ayuda` | Muestra la lista de comandos disponibles. |
-| *(cualquier otro texto)* | Se interpreta como un gasto a registrar. |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una categoría pendiente, si hay una). Clasificación automática con spaCy: pregunta una vez si es una categoría nueva, y aprende para la próxima. |
