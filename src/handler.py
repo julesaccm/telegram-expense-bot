@@ -412,6 +412,13 @@ def handle_categorias(chat_id, text):
             "en tu Sheet conserva el nombre viejo.",
         )
 
+    elif subcommand == 'modificar':
+        """
+        Caso para enlistar todas las palabras clave de la categoria para eliminar
+        los posibles errores.
+        """
+        return
+
     else:
         send_message(
             chat_id,
