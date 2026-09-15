@@ -21,6 +21,7 @@ de Telegram.
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
 | `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
 | `/pago` | `handle_pago` | Ver o configurar el método de pago por default (Fase C3): `/pago` (ver actual), `/pago default efectivo\|tarjeta` (configurar). |
+| `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
 | `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
 | *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
@@ -121,6 +122,14 @@ escribe la fila, y confirma al usuario. Usado tanto por el camino directo
 (match inmediato de categoría y pago) como por los que pasaron por
 alguna pregunta pendiente.
 
+**Manejo especial de token inválido (Fase C4):** a diferencia de
+`_get_valid_access_token` (usada en otros comandos), aquí el refresco de
+token se maneja directamente dentro de la función — si falla, ya se
+tiene categoría y método de pago completamente resueltos, así que en vez
+de perderlos se guardan con `save_pending_retry` para reintento
+automático (ver `_attempt_pending_retries`), y se le avisa al usuario
+que no hace falta reescribir el gasto.
+
 ### `_pending_is_valid(pending) -> bool`
 Compara `pending["created_at"]` contra
 `PENDING_EXPENSE_TIMEOUT_MINUTES` (20 minutos) para decidir si el
@@ -138,12 +147,34 @@ Comando `/pago` (Fase C3): sin argumentos, muestra el default actual (o
 avisa que no hay ninguno); con `default efectivo|tarjeta`, lo configura
 manualmente vía `save_default_payment_method`.
 
+### `handle_corregir(chat_id, text)`
+Comando `/corregir` (Fase C4): lee la última fila del Sheet con
+`get_last_row`, y según el subcomando:
+- `categoria <nueva>` — ajusta el aprendizaje (`unlearn` de la vieja,
+  `learn` de la nueva) y sobreescribe la fila con `update_row`.
+- `pago <efectivo|tarjeta>` — sobreescribe solo la columna de método de
+  pago, sin tocar el `default_payment_method` general del usuario.
+
+Requiere un access token vigente (vía `_get_valid_access_token`, igual
+que `handle_undo`) y avisa si no hay ningún gasto registrado todavía.
+
 ### `_get_valid_access_token(chat_id, user) -> str | None`
-Función compartida por `handle_undo` y `_finish_registering_expense`: descifra
+Función compartida por `handle_undo` y `handle_corregir`: descifra
 el refresh token guardado y lo cambia por un access token vigente. Si
 falla (token expirado o revocado desde la cuenta de Google del usuario),
 le avisa al usuario que use `/reautorizar` (nunca `/start`, para no
-arriesgar la creación de un Sheet duplicado) y regresa `None`.
+arriesgar la creación de un Sheet duplicado) y regresa `None`. (No se
+usa en `_finish_registering_expense` — ver nota de manejo especial
+arriba.)
+
+### `_attempt_pending_retries(chat_id, user, access_token)`
+Fase C4: se llama desde `handle_oauth_callback` justo después de una
+reautorización exitosa de un usuario existente. Reintenta **todos** los
+gastos de `user["pending_retries"]` (si hay), reutilizando el
+`access_token` recién obtenido del intercambio de código — no hace falta
+refrescarlo de nuevo. Confirma los que se registraron con éxito; los que
+vuelven a fallar se quedan guardados (`save_pending_retries`) para el
+siguiente intento, en vez de perderse.
 
 ### `handle_oauth_callback(event)`
 1. Lee `code` y `state` (= `chat_id`) de los query params.
@@ -151,12 +182,12 @@ arriesgar la creación de un Sheet duplicado) y regresa `None`.
 3. Si no viene `refresh_token`, pide reintentar `/start` o `/reautorizar`.
 4. **Revisa si el usuario ya existía** (`get_user`):
    - Si ya existía y tenía `spreadsheet_id` → **no crea un Sheet nuevo**,
-     solo actualiza el refresh token (`update_refresh_token`). Esto evita
-     perder el histórico al reautorizar.
-   - Si no existía → crea el Sheet (`create_expense_sheet`) y guarda todo
-     el registro nuevo (`save_user`).
-5. Confirma al usuario por Telegram y regresa una página HTML simple para
-   el navegador.
+     solo actualiza el refresh token (`update_refresh_token`), confirma
+     al usuario, y llama a `_attempt_pending_retries` (Fase C4) por si
+     había algún gasto esperando esta reconexión.
+   - Si no existía → crea el Sheet (`create_expense_sheet`), guarda todo
+     el registro nuevo (`save_user`), y confirma al usuario.
+5. Regresa una página HTML simple para el navegador.
 
 ## Variables de entorno usadas
 `TELEGRAM_WEBHOOK_SECRET` directamente, y de forma indirecta (vía los

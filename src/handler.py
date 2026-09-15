@@ -18,6 +18,8 @@ from sheets.sheets_client import (
     delete_last_row,
     get_sheet_id,
     ensure_payment_method_column,
+    get_last_row,
+    update_row,
 )
 from storage.dynamo_client import (
     save_user,
@@ -29,10 +31,13 @@ from storage.dynamo_client import (
     clear_pending_expense,
     save_default_payment_method,
     mark_sheet_migrated,
+    save_pending_retry,
+    save_pending_retries,
+    clear_pending_retries,
     DEFAULT_CATEGORIES,
 )
 from extraction.parser import extract_expense
-from extraction.classifier import classify, learn
+from extraction.classifier import classify, learn, unlearn
 from extraction.payment import detect_payment_method, normalize_payment_answer
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
@@ -46,6 +51,7 @@ HELP_TEXT = (
     "/start — conectar tu cuenta de Google (primera vez)\n"
     "/reautorizar — reconectar tu cuenta si el acceso expiró o lo revocaste\n"
     "/deshacer — borrar el último gasto registrado\n"
+    "/corregir — corregir la categoría o método de pago del último gasto\n"
     "/categorias — ver o administrar tus categorías personalizadas\n"
     "/pago — ver o configurar tu método de pago por default\n"
     "/cancelar — cancelar un gasto que quedó a medias esperando una respuesta\n"
@@ -98,6 +104,8 @@ def handle_telegram_webhook(event):
             or text.startswith("/categorias ")
             or text == "/pago"
             or text.startswith("/pago ")
+            or text == "/corregir"
+            or text.startswith("/corregir ")
         )
         if is_other_command:
             # Si mandas un comando reconocido mientras hay una pregunta
@@ -118,6 +126,8 @@ def handle_telegram_webhook(event):
             handle_categorias(chat_id, text)
         elif text == "/pago" or text.startswith("/pago "):
             handle_pago(chat_id, text)
+        elif text == "/corregir" or text.startswith("/corregir "):
+            handle_corregir(chat_id, text)
         elif text == "/cancelar":
             handle_cancelar(chat_id)
         else:
@@ -185,6 +195,84 @@ def handle_pago(chat_id, text):
     send_message(chat_id, "Uso: /pago (ver tu default) o /pago default efectivo|tarjeta")
 
 
+def handle_corregir(chat_id, text):
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Antes de corregir un gasto, autoriza tu cuenta con /start.")
+        return
+
+    parts = text.split(maxsplit=2)
+    if len(parts) < 3:
+        send_message(chat_id, "Uso: /corregir categoria <nueva> o /corregir pago <efectivo|tarjeta>")
+        return
+
+    subcommand = parts[1].lower()
+    argument = parts[2].strip()
+
+    if subcommand not in {"categoria", "pago"}:
+        send_message(chat_id, "Uso: /corregir categoria <nueva> o /corregir pago <efectivo|tarjeta>")
+        return
+
+    access_token = _get_valid_access_token(chat_id, user)
+    if not access_token:
+        return  # _get_valid_access_token ya le avisó qué pasó
+
+    try:
+        last = get_last_row(access_token, user["spreadsheet_id"])
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error leyendo la última fila para /corregir: {exc}")
+        send_message(chat_id, "Tuve un problema leyendo tu Sheet. Intenta de nuevo en un momento.")
+        return
+
+    if not last:
+        send_message(chat_id, "No hay ningún gasto registrado todavía que corregir.")
+        return
+
+    row_number, row_values = last
+    fecha, monto, categoria_vieja, descripcion, metodo_viejo = (list(row_values) + [""] * 5)[:5]
+
+    if subcommand == "categoria":
+        if not argument:
+            send_message(chat_id, "Uso: /corregir categoria <nueva>")
+            return
+
+        categories = _get_or_seed_categories(chat_id, user)
+        nueva_categoria = _find_category_key(categories, argument) or argument
+
+        # Ajustar el aprendizaje: restar de la categoría incorrecta, sumar a la correcta.
+        if categoria_vieja:
+            unlearn(categories, descripcion, categoria_vieja)
+        learn(categories, descripcion, nueva_categoria)
+        save_categories(str(chat_id), categories)
+
+        nueva_fila = [fecha, monto, nueva_categoria, descripcion, metodo_viejo]
+        try:
+            update_row(access_token, user["spreadsheet_id"], row_number, nueva_fila)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Error corrigiendo categoría en Sheets: {exc}")
+            send_message(chat_id, "Tuve un problema corrigiendo ese gasto. Intenta de nuevo en un momento.")
+            return
+
+        vieja_str = categoria_vieja or "(sin categoría)"
+        send_message(chat_id, f"✅ Corregido: {vieja_str} → {nueva_categoria}")
+
+    else:  # subcommand == "pago"
+        method = normalize_payment_answer(argument)
+        if not method:
+            send_message(chat_id, "Uso: /corregir pago efectivo (o tarjeta)")
+            return
+
+        nueva_fila = [fecha, monto, categoria_vieja, descripcion, method]
+        try:
+            update_row(access_token, user["spreadsheet_id"], row_number, nueva_fila)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Error corrigiendo método de pago en Sheets: {exc}")
+            send_message(chat_id, "Tuve un problema corrigiendo ese gasto. Intenta de nuevo en un momento.")
+            return
+
+        send_message(chat_id, f"✅ Corregido: método de pago ahora es {method}")
+
+
 def handle_start(chat_id):
     existing_user = get_user(str(chat_id))
     if existing_user:
@@ -244,10 +332,11 @@ def handle_undo(chat_id):
         return
 
     fecha, monto, categoria, descripcion, metodo_pago = (deleted_row + [""] * 5)[:5]
+    monto_str = f"{float(monto):.2f}" if monto != "" else "?"
     metodo_str = f" ({metodo_pago})" if metodo_pago else ""
     send_message(
         chat_id,
-        f"🗑️ Deshecho: ${monto} — {categoria}{metodo_str}\n({descripcion}, {fecha})",
+        f"🗑️ Deshecho: ${monto_str} — {categoria}{metodo_str}\n({descripcion}, {fecha})",
     )
 
 
@@ -536,9 +625,25 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
 
 
 def _finish_registering_expense(chat_id, user, amount, category, description, payment_method):
-    access_token = _get_valid_access_token(chat_id, user)
-    if not access_token:
-        return  # _get_valid_access_token ya le avisó al usuario qué pasó
+    try:
+        refresh_token = encryption.decrypt(user["refresh_token"])
+        tokens = google_oauth.refresh_access_token(refresh_token)
+        access_token = tokens["access_token"]
+    except Exception as exc:  # noqa: BLE001
+        # A diferencia de _get_valid_access_token (usada por /deshacer y
+        # /corregir, donde no hay nada que "perder"), aquí ya tenemos
+        # categoría y método de pago totalmente resueltos — en vez de
+        # descartarlos, se guardan para reintentar solos en cuanto el
+        # usuario haga /reautorizar (ver handle_oauth_callback).
+        print(f"Error refrescando el access token (posible revocación): {exc}")
+        save_pending_retry(str(chat_id), amount, category, description, payment_method)
+        send_message(
+            chat_id,
+            "Tu acceso a Google expiró o fue revocado. Ya guardé los datos de "
+            "este gasto — manda /reautorizar y lo registro automáticamente en "
+            "cuanto reconectes tu cuenta (no hace falta que lo vuelvas a escribir).",
+        )
+        return
 
     if not user.get("sheet_migrated"):
         # Migración del esquema viejo de 4 columnas (Fase C3): se hace una
@@ -587,6 +692,65 @@ def _get_valid_access_token(chat_id, user: dict) -> str | None:
         return None
 
 
+def _attempt_pending_retries(chat_id, user: dict, access_token: str):
+    """
+    Reintenta automáticamente los gastos que quedaron guardados como
+    pendientes porque el token había expirado/sido revocado (Fase C4).
+    Se llama justo después de una reautorización exitosa, reutilizando el
+    access_token recién obtenido del intercambio de código — no hace
+    falta refrescar de nuevo.
+    """
+    retries = user.get("pending_retries")
+    if not retries:
+        return
+
+    spreadsheet_id = user["spreadsheet_id"]
+    migrated = user.get("sheet_migrated", False)
+
+    exitosos = []
+    fallidos = []
+
+    for retry in retries:
+        amount = float(retry["amount"])
+        category = retry["category"]
+        description = retry["description"]
+        payment_method = retry["payment_method"]
+
+        try:
+            if not migrated:
+                ensure_payment_method_column(access_token, spreadsheet_id)
+                mark_sheet_migrated(str(chat_id))
+                migrated = True
+
+            fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            row = [fecha, amount, category, description, payment_method]
+            append_expense_row(access_token, spreadsheet_id, row)
+            exitosos.append(retry)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Error reintentando un gasto pendiente tras reautorizar: {exc}")
+            fallidos.append(retry)
+
+    if fallidos:
+        save_pending_retries(str(chat_id), fallidos)
+    else:
+        clear_pending_retries(str(chat_id))
+
+    if exitosos:
+        resumen = "\n".join(
+            f"• ${float(r['amount']):.2f} — {r['category']} ({r['payment_method']})"
+            for r in exitosos
+        )
+        plural = "s" if len(exitosos) > 1 else ""
+        send_message(chat_id, f"✅ También registré el/los gasto{plural} que había(n) quedado pendiente(s):\n{resumen}")
+
+    if fallidos:
+        send_message(
+            chat_id,
+            f"⚠️ {len(fallidos)} gasto(s) pendiente(s) no se pudieron registrar de nuevo. "
+            "Manda /reautorizar otra vez, o regístralos manualmente si el problema persiste.",
+        )
+
+
 def handle_oauth_callback(event):
     params = event.get("queryStringParameters") or {}
     code = params.get("code")
@@ -620,6 +784,8 @@ def handle_oauth_callback(event):
                 "gastos existente sigue siendo la misma, no se creó ninguna "
                 "nueva."
             )
+            send_message(chat_id, confirmation_text)
+            _attempt_pending_retries(chat_id, existing_user, access_token)
         else:
             spreadsheet_id, sheet_id = create_expense_sheet(access_token)
             save_user(chat_id, encrypted_refresh_token, spreadsheet_id, sheet_id)
@@ -627,8 +793,8 @@ def handle_oauth_callback(event):
                 "¡Listo! Ya creé tu Google Sheet de gastos. A partir de ahora, "
                 "mándame tus gastos en lenguaje natural (ej. 'Almuerzo $15')."
             )
+            send_message(chat_id, confirmation_text)
 
-        send_message(chat_id, confirmation_text)
         return {
             "statusCode": 200,
             "headers": {"Content-Type": "text/html; charset=utf-8"},

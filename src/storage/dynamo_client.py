@@ -152,3 +152,46 @@ def mark_sheet_migrated(chat_id: str) -> None:
         UpdateExpression="SET sheet_migrated = :true_val",
         ExpressionAttributeValues={":true_val": True},
     )
+
+
+def save_pending_retry(chat_id: str, amount: float, category: str, description: str, payment_method: str) -> None:
+    """
+    Agrega un gasto totalmente resuelto (monto, categoría, descripción y
+    método de pago ya definidos) a la lista de reintentos pendientes
+    (Fase C4): se usa cuando el guardado en Sheets falla porque el token
+    de Google expiró/fue revocado justo en ese momento. Se guarda en
+    lugar de perderse, para reintentarlo automáticamente en cuanto el
+    usuario haga /reautorizar (ver `handler._attempt_pending_retries`).
+
+    Se AGREGA a una lista (no se sobreescribe) por si el usuario intenta
+    registrar más de un gasto mientras el token sigue inválido — así no
+    se pierde el primero cuando falla el segundo.
+    """
+    item = {
+        "amount": Decimal(str(amount)),
+        "category": category,
+        "description": description,
+        "payment_method": payment_method,
+    }
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_retries = list_append(if_not_exists(pending_retries, :empty), :item)",
+        ExpressionAttributeValues={":item": [item], ":empty": []},
+    )
+
+
+def save_pending_retries(chat_id: str, retries: list) -> None:
+    """Reemplaza la lista completa de reintentos pendientes (usado para dejar solo los que aún fallaron)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_retries = :retries",
+        ExpressionAttributeValues={":retries": retries},
+    )
+
+
+def clear_pending_retries(chat_id: str) -> None:
+    """Elimina la lista de reintentos pendientes por completo (todos se resolvieron)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="REMOVE pending_retries",
+    )

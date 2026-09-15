@@ -27,19 +27,28 @@ incluye ya "Método de pago" en la posición correcta. Idempotente. Se
 llama desde `handler._finish_registering_expense` **una sola vez por
 usuario** (con el flag `sheet_migrated` en DynamoDB), no en cada gasto.
 
+### `get_last_row(access_token, spreadsheet_id) -> tuple[int, list] | None`
+Regresa `(número_de_fila_1indexed, valores)` de la última fila con datos,
+o `None` si el Sheet solo tiene el encabezado. Usa
+`valueRenderOption=UNFORMATTED_VALUE` a propósito: sin esto, la API
+regresa los números como texto formateado, lo que rompería el tipo de
+dato si se vuelve a escribir ese mismo valor sin cambios (Fase C4,
+`/corregir` reescribe la fila sin tocar el monto).
+
+### `update_row(access_token, spreadsheet_id, row_number, row_values) -> None`
+Sobreescribe una fila completa por su número (1-indexed). Usado por
+`/corregir` (Fase C4).
+
 ### `append_expense_row(access_token: str, spreadsheet_id: str, row: list) -> None`
 Agrega una fila al final de la hoja "Gastos" (rango `A1:E1`, 5 columnas
 desde la Fase C3).
 
 ### `delete_last_row(access_token, spreadsheet_id, sheet_id) -> list | None`
-Borra la última fila de datos (nunca el encabezado):
-1. Lee todos los valores de la columna A:E (antes A:D, ampliado en la
-   Fase C3 para incluir el método de pago).
-2. Si solo hay encabezado (o nada), regresa `None` sin hacer ningún
-   cambio.
-3. Si hay datos, borra la última fila vía `batchUpdate` +
-   `deleteDimension`, y regresa esa fila (para que el handler le confirme
-   al usuario qué se borró).
+Borra la última fila de datos (nunca el encabezado). Reutiliza
+`get_last_row` internamente (refactor de la Fase C4, antes duplicaba esa
+lectura). Si hay datos, borra la última fila vía `batchUpdate` +
+`deleteDimension`, y regresa esa fila (para que el handler le confirme
+al usuario qué se borró).
 
 ### `get_sheet_id(access_token, spreadsheet_id, sheet_title="Gastos") -> int`
 Consulta el `sheet_id` real de una pestaña por su título. Se usa para

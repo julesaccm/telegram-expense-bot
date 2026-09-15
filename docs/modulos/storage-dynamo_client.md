@@ -58,6 +58,22 @@ Marca que el Sheet del usuario ya tiene la columna "Método de pago" en
 el encabezado (Fase C3), para que `ensure_payment_method_column` no se
 vuelva a llamar en cada gasto — solo una vez por usuario.
 
+### `save_pending_retry(chat_id, amount, category, description, payment_method) -> None`
+Agrega (no sobreescribe) un gasto totalmente resuelto a la lista de
+reintentos pendientes (Fase C4) — se usa cuando el guardado en Sheets
+falla por un token de Google inválido/revocado, justo cuando ya se tenía
+todo resuelto. Usa `list_append` con `if_not_exists` de DynamoDB, para
+no perder gastos anteriores si el usuario intenta registrar más de uno
+mientras el token sigue fallando. Probado explícitamente con `moto`
+para confirmar que un segundo elemento no borra al primero.
+
+### `save_pending_retries(chat_id, retries: list) -> None`
+Reemplaza la lista completa (usado tras un reintento parcial: se guardan
+solo los que volvieron a fallar).
+
+### `clear_pending_retries(chat_id) -> None`
+Elimina la lista completa (todos los reintentos se resolvieron).
+
 ### `DEFAULT_CATEGORIES`
 Diccionario constante con el set inicial de categorías/palabras clave
 para usuarios nuevos (mismo contenido que el `CATEGORY_KEYWORDS` global
@@ -87,7 +103,10 @@ histórico — ver `handler.handle_oauth_callback`.
   `default_payment_method` (`"Efectivo"` | `"Tarjeta"`, opcional),
   `sheet_migrated` (booleano, opcional — Fase C3), `pending_expense`
   (mapa opcional: `amount`/`description`/`created_at`/`step`/`category`
-  opcional, solo presente mientras hay una pregunta sin responder)
+  opcional, solo presente mientras hay una pregunta sin responder),
+  `pending_retries` (lista opcional de gastos totalmente resueltos que
+  fallaron por token inválido — Fase C4, ver
+  `docs/fases/fase-17-corregir-y-reintento.md`)
 
 ## Permisos requeridos
 El rol de ejecución de Lambda (`telegram-expense-bot-lambda-role`) necesita

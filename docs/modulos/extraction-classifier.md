@@ -22,6 +22,13 @@ recibido in-place y también lo regresa. **No persiste en DynamoDB** —
 quien llame a esta función debe guardar el resultado con
 `storage.dynamo_client.save_categories`.
 
+### `unlearn(categories: dict, text: str, category: str) -> dict`
+Inverso de `learn` (Fase C4): quita las palabras clave aprendibles del
+mensaje de `category`, si estaban ahí. No falla si la categoría no
+existe o si las palabras nunca se habían aprendido — simplemente no hace
+nada en esos casos. Usado por `/corregir` para deshacer un aprendizaje
+incorrecto antes de enseñarlo en la categoría correcta.
+
 ## Funciones internas
 - `_get_nlp()` — carga el modelo de spaCy (`es_core_news_sm`) de forma
   perezosa (lazy), una sola vez por proceso.
