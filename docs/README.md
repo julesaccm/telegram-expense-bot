@@ -38,7 +38,7 @@ las decisiones de diseño validadas.
 | --- | --- |
 | A — Migración de despliegue a Docker/ECR | ✅ Completa |
 | B — Categorías personalizadas por usuario (`/categorias`) | ✅ Completa |
-| C — Clasificación con spaCy + método de pago + `/corregir` | 🔶 En progreso (ver subfases abajo) |
+| C — Clasificación con spaCy + método de pago + `/corregir` | ✅ Completa |
 | D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ⬜ Pendiente |
 | E — Resumen de gastos (`/resumen`) | ⬜ Pendiente |
 
@@ -48,8 +48,8 @@ las decisiones de diseño validadas.
 | --- | --- |
 | C1 — Motor de clasificación con spaCy (aislado, sin tocar handler.py) | ✅ Completa |
 | C2 — Integrar al flujo de registro (pregunta única, aprendizaje, `/cancelar`, timeout) | ✅ Completa |
-| C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ⬜ Pendiente |
-| C4 — `/corregir` + reintento automático tras `/reautorizar` | ⬜ Pendiente |
+| C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ✅ Completa |
+| C4 — `/corregir` + reintento automático tras `/reautorizar` | ✅ Completa |
 
 ## Comandos del bot (referencia rápida)
 
@@ -59,6 +59,8 @@ las decisiones de diseño validadas.
 | `/reautorizar` | Reconecta el acceso a Google (ej. tras revocarlo) conservando el mismo Sheet. |
 | `/deshacer` | Borra el último gasto registrado. |
 | `/categorias` | Ver o administrar tus categorías personalizadas (listar, agregar, eliminar, renombrar). |
-| `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría. |
+| `/pago` | Ver o configurar tu método de pago por default (Efectivo/Tarjeta). |
+| `/corregir` | Corrige la categoría o método de pago del último gasto: `/corregir categoria <nueva>` o `/corregir pago <efectivo\|tarjeta>`. |
+| `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría o el método de pago. |
 | `/ayuda` | Muestra la lista de comandos disponibles. |
-| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una categoría pendiente, si hay una). Clasificación automática con spaCy: pregunta una vez si es una categoría nueva, y aprende para la próxima. |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una pregunta pendiente, si hay una). Clasificación automática con spaCy y detección de método de pago: pregunta solo cuando hace falta, y aprende/recuerda para la próxima. |

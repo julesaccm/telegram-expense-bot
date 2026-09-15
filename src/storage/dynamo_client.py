@@ -1,8 +1,9 @@
 """
 Acceso a la tabla de DynamoDB que guarda, por chat_id, el refresh token
 (cifrado), el spreadsheet_id, el sheet_id, las categorías personalizadas
-(con sus palabras clave) del usuario, y el gasto pendiente (Fase C2) si
-hay una pregunta de categoría sin responder.
+(con sus palabras clave), el método de pago por default, si el Sheet ya
+tiene la columna de método de pago migrada (Fase C3), y el gasto
+pendiente (Fase C2/C3) si hay una pregunta sin responder.
 """
 
 import os
@@ -86,26 +87,40 @@ def save_categories(chat_id: str, categories: dict) -> None:
     )
 
 
-def save_pending_expense(chat_id: str, amount: float, description: str, created_at: str) -> None:
+def save_pending_expense(
+    chat_id: str,
+    amount: float,
+    description: str,
+    created_at: str,
+    step: str = "categoria",
+    category: str | None = None,
+) -> None:
     """
-    Guarda un gasto a medias (monto y descripción ya resueltos, esperando
-    que el usuario responda de qué categoría es). `created_at` es un
-    ISO8601 en UTC, usado para expirarlo si nunca se responde (Fase C2).
+    Guarda un gasto a medias, esperando una respuesta del usuario.
+    `step` indica qué se está preguntando: "categoria" (Fase C2) o
+    "metodo_pago" (Fase C3, cuando la categoría ya se resolvió pero no
+    hay mención explícita ni default de método de pago). `category` solo
+    aplica cuando `step="metodo_pago"` (la categoría ya resuelta, para no
+    perderla al pasar al siguiente paso). `created_at` es un ISO8601 en
+    UTC, usado para expirarlo si nunca se responde.
 
     Nota: DynamoDB no acepta `float` directamente (exige `Decimal`) — se
     convierte pasando primero por `str` para no arrastrar imprecisión de
     punto flotante binario hacia el Decimal.
     """
+    pending = {
+        "amount": Decimal(str(amount)),
+        "description": description,
+        "created_at": created_at,
+        "step": step,
+    }
+    if category is not None:
+        pending["category"] = category
+
     _get_table().update_item(
         Key={"chat_id": str(chat_id)},
         UpdateExpression="SET pending_expense = :pending",
-        ExpressionAttributeValues={
-            ":pending": {
-                "amount": Decimal(str(amount)),
-                "description": description,
-                "created_at": created_at,
-            }
-        },
+        ExpressionAttributeValues={":pending": pending},
     )
 
 
@@ -114,4 +129,69 @@ def clear_pending_expense(chat_id: str) -> None:
     _get_table().update_item(
         Key={"chat_id": str(chat_id)},
         UpdateExpression="REMOVE pending_expense",
+    )
+
+
+def save_default_payment_method(chat_id: str, method: str) -> None:
+    """Guarda el método de pago por default del usuario ('Efectivo' o 'Tarjeta')."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET default_payment_method = :method",
+        ExpressionAttributeValues={":method": method},
+    )
+
+
+def mark_sheet_migrated(chat_id: str) -> None:
+    """
+    Marca que el Sheet del usuario ya tiene la columna 'Método de pago'
+    en el encabezado (Fase C3), para no volver a verificarlo en cada
+    gasto — solo se hace una vez por usuario.
+    """
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET sheet_migrated = :true_val",
+        ExpressionAttributeValues={":true_val": True},
+    )
+
+
+def save_pending_retry(chat_id: str, amount: float, category: str, description: str, payment_method: str) -> None:
+    """
+    Agrega un gasto totalmente resuelto (monto, categoría, descripción y
+    método de pago ya definidos) a la lista de reintentos pendientes
+    (Fase C4): se usa cuando el guardado en Sheets falla porque el token
+    de Google expiró/fue revocado justo en ese momento. Se guarda en
+    lugar de perderse, para reintentarlo automáticamente en cuanto el
+    usuario haga /reautorizar (ver `handler._attempt_pending_retries`).
+
+    Se AGREGA a una lista (no se sobreescribe) por si el usuario intenta
+    registrar más de un gasto mientras el token sigue inválido — así no
+    se pierde el primero cuando falla el segundo.
+    """
+    item = {
+        "amount": Decimal(str(amount)),
+        "category": category,
+        "description": description,
+        "payment_method": payment_method,
+    }
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_retries = list_append(if_not_exists(pending_retries, :empty), :item)",
+        ExpressionAttributeValues={":item": [item], ":empty": []},
+    )
+
+
+def save_pending_retries(chat_id: str, retries: list) -> None:
+    """Reemplaza la lista completa de reintentos pendientes (usado para dejar solo los que aún fallaron)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_retries = :retries",
+        ExpressionAttributeValues={":retries": retries},
+    )
+
+
+def clear_pending_retries(chat_id: str) -> None:
+    """Elimina la lista de reintentos pendientes por completo (todos se resolvieron)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="REMOVE pending_retries",
     )

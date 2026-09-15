@@ -144,3 +144,26 @@ def learn(categories: dict, text: str, category: str) -> dict:
             existing.add(lemma)
 
     return categories
+
+
+def unlearn(categories: dict, text: str, category: str) -> dict:
+    """
+    Quita las palabras clave "aprendibles" de `text` de `category` (si
+    estaban ahí). Usado por `/corregir` (Fase C4) para deshacer un
+    aprendizaje incorrecto: si el bot clasificó mal un gasto y el usuario
+    lo corrige, las palabras que se habían aprendido en la categoría
+    incorrecta se quitan de ahí (y normalmente se enseñan a la correcta
+    con `learn`, en el mismo flujo de corrección).
+
+    No falla si la categoría no existe o si alguna palabra nunca se había
+    aprendido ahí — simplemente no hace nada en esos casos. Modifica
+    `categories` in-place y también lo regresa, por conveniencia. No
+    persiste en DynamoDB — eso es responsabilidad del caller.
+    """
+    if category not in categories:
+        return categories
+
+    to_remove = set(_learnable_lemmas(text))
+    categories[category] = [kw for kw in categories[category] if kw not in to_remove]
+
+    return categories

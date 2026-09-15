@@ -29,10 +29,12 @@ Guarda/reemplaza el diccionario completo `{categoría: [palabras_clave]}`
 del usuario. Usado por `/categorias` y por el flujo de aprendizaje
 automático (Fase C2, tras resolver una pregunta de categoría pendiente).
 
-### `save_pending_expense(chat_id, amount, description, created_at) -> None`
-Guarda un gasto a medias (monto y descripción ya resueltos, esperando que
-el usuario aclare la categoría). `created_at` es un ISO8601 en UTC, usado
-para expirarlo (ver `handler.PENDING_EXPENSE_TIMEOUT_MINUTES`).
+### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None) -> None`
+Guarda un gasto a medias, esperando una respuesta. `step` indica qué se
+está preguntando: `"categoria"` (Fase C2) o `"metodo_pago"` (Fase C3,
+cuando la categoría ya se resolvió pero falta el método de pago).
+`category` solo aplica con `step="metodo_pago"`, para no perder la
+categoría ya resuelta al pasar al siguiente paso.
 
 **Nota sobre tipos:** DynamoDB no acepta `float` directamente — `amount`
 se convierte a `Decimal` (pasando primero por `str` para no arrastrar
@@ -45,6 +47,32 @@ ejemplo, para escribirlo en Sheets vía JSON, que no sabe serializar
 Elimina el gasto pendiente del usuario (ya se resolvió, se canceló, o
 expiró). Usa `REMOVE` en vez de `SET` a un valor vacío, para que el
 atributo desaparezca por completo del ítem.
+
+### `save_default_payment_method(chat_id, method) -> None`
+Guarda el método de pago por default del usuario (`"Efectivo"` o
+`"Tarjeta"`). Se actualiza automáticamente la primera vez que el usuario
+responde la pregunta de método de pago, o manualmente con `/pago default`.
+
+### `mark_sheet_migrated(chat_id) -> None`
+Marca que el Sheet del usuario ya tiene la columna "Método de pago" en
+el encabezado (Fase C3), para que `ensure_payment_method_column` no se
+vuelva a llamar en cada gasto — solo una vez por usuario.
+
+### `save_pending_retry(chat_id, amount, category, description, payment_method) -> None`
+Agrega (no sobreescribe) un gasto totalmente resuelto a la lista de
+reintentos pendientes (Fase C4) — se usa cuando el guardado en Sheets
+falla por un token de Google inválido/revocado, justo cuando ya se tenía
+todo resuelto. Usa `list_append` con `if_not_exists` de DynamoDB, para
+no perder gastos anteriores si el usuario intenta registrar más de uno
+mientras el token sigue fallando. Probado explícitamente con `moto`
+para confirmar que un segundo elemento no borra al primero.
+
+### `save_pending_retries(chat_id, retries: list) -> None`
+Reemplaza la lista completa (usado tras un reintento parcial: se guardan
+solo los que volvieron a fallar).
+
+### `clear_pending_retries(chat_id) -> None`
+Elimina la lista completa (todos los reintentos se resolvieron).
 
 ### `DEFAULT_CATEGORIES`
 Diccionario constante con el set inicial de categorías/palabras clave
@@ -71,9 +99,14 @@ histórico — ver `handler.handle_oauth_callback`.
 ## Esquema de la tabla
 - Partition key: `chat_id` (String)
 - Atributos: `refresh_token` (cifrado), `spreadsheet_id`, `sheet_id`,
-  `categories` (mapa `{categoría: [palabras_clave]}`), `pending_expense`
-  (mapa opcional: `amount`/`description`/`created_at`, solo presente
-  mientras hay una pregunta de categoría sin responder)
+  `categories` (mapa `{categoría: [palabras_clave]}`),
+  `default_payment_method` (`"Efectivo"` | `"Tarjeta"`, opcional),
+  `sheet_migrated` (booleano, opcional — Fase C3), `pending_expense`
+  (mapa opcional: `amount`/`description`/`created_at`/`step`/`category`
+  opcional, solo presente mientras hay una pregunta sin responder),
+  `pending_retries` (lista opcional de gastos totalmente resueltos que
+  fallaron por token inválido — Fase C4, ver
+  `docs/fases/fase-17-corregir-y-reintento.md`)
 
 ## Permisos requeridos
 El rol de ejecución de Lambda (`telegram-expense-bot-lambda-role`) necesita

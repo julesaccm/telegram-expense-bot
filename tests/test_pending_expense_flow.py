@@ -59,16 +59,24 @@ def mocked_externals(dynamo_table, sent_messages, written_rows):
     """Parchea las llamadas de red externas (Telegram, Google) para todas las pruebas de este archivo."""
     with patch("handler.send_message") as mock_send, \
          patch("handler.append_expense_row") as mock_append, \
+         patch("handler.ensure_payment_method_column") as mock_migrate, \
          patch("handler.google_oauth.refresh_access_token") as mock_refresh:
 
         mock_send.side_effect = lambda chat_id, text: sent_messages.append(text)
         mock_append.side_effect = lambda token, sheet_id, row: written_rows.append(row)
+        mock_migrate.return_value = None
         mock_refresh.return_value = {"access_token": "fake-access-token"}
 
         yield
 
 
 def _setup_user(chat_id="123", categories=None):
+    """
+    Nota (Fase C3): se configura un default de método de pago para que
+    estas pruebas (enfocadas en el flujo de categorías, Fase C2) no se
+    detengan también en la pregunta de método de pago — eso se prueba
+    por separado en test_payment_flow.py.
+    """
     import handler
     handler.save_user(
         chat_id,
@@ -77,6 +85,7 @@ def _setup_user(chat_id="123", categories=None):
         sheet_id=0,
         categories=categories if categories is not None else {"Comida": ["almuerzo"], "Otros": []},
     )
+    handler.save_default_payment_method(chat_id, "Efectivo")
 
 
 def test_gasto_con_categoria_conocida_se_registra_sin_preguntar(sent_messages, written_rows):

@@ -20,7 +20,9 @@ de Telegram.
 | `/reautorizar` | `handle_reauth` | Genera el link de autorización de Google, sin importar si ya existía cuenta. Usado tanto para primera vez como para reconectar tras una revocación. |
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
 | `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
-| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría, Fase C2) sin registrarlo. |
+| `/pago` | `handle_pago` | Ver o configurar el método de pago por default (Fase C3): `/pago` (ver actual), `/pago default efectivo\|tarjeta` (configurar). |
+| `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
+| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
 | *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
 
@@ -70,47 +72,109 @@ usado tanto por `/start` (primera vez) como por `/reautorizar`
 
 ### `handle_expense_message(chat_id, text)`
 1. Requiere que el usuario ya exista.
-2. Si hay un gasto pendiente vigente (esperando categoría, Fase C2), este
-   mensaje se trata como su respuesta — ver `_resolve_pending_category`.
-   Si el pendiente ya expiró (> `PENDING_EXPENSE_TIMEOUT_MINUTES`), se
-   descarta en silencio y se sigue como gasto nuevo.
+2. Si hay una pregunta pendiente vigente (categoría o método de pago,
+   Fase C2/C3), este mensaje se trata como su respuesta — ver
+   `_resolve_pending_step`. Si el pendiente ya expiró
+   (> `PENDING_EXPENSE_TIMEOUT_MINUTES`), se descarta en silencio y se
+   sigue como gasto nuevo.
 3. Llama a `extraction.parser.extract_expense` **solo para el monto y la
    descripción** (la categorización ya no viene de ahí desde la Fase C).
    Si no se pudo interpretar el monto, pide reformular.
 4. Llama a `extraction.classifier.classify` con las categorías del
-   usuario (`_get_or_seed_categories`). Si encuentra coincidencia, se
-   registra de inmediato (`_finish_registering_expense`). Si no, guarda
-   un gasto pendiente (`save_pending_expense`) y pregunta la categoría
-   **una sola vez**.
+   usuario (`_get_or_seed_categories`). Si no hay coincidencia, guarda un
+   pendiente con `step="categoria"` y pregunta la categoría **una sola
+   vez**. Si hay coincidencia, pasa a `_resolve_payment_and_finish`.
 
-### `_resolve_pending_category(chat_id, user, pending, answer)`
-Resuelve la respuesta a la pregunta de categoría pendiente: busca si
-`answer` coincide con una categoría existente (si no, la crea con ese
-nombre), enseña las palabras clave del gasto original con
-`extraction.classifier.learn`, limpia el pendiente, y termina el
-registro.
+### `_resolve_payment_and_finish(chat_id, user, amount, category, description)`
+Resuelve el método de pago (Fase C3), con la misma filosofía de mínima
+fricción que las categorías:
+1. Si `extraction.payment.detect_payment_method` encuentra una mención
+   explícita en el mensaje → se usa, sin preguntar.
+2. Si no, pero el usuario ya tiene `default_payment_method` guardado →
+   se usa ese, sin preguntar.
+3. Si ninguna de las dos aplica → guarda un pendiente con
+   `step="metodo_pago"` (conservando la categoría ya resuelta) y
+   pregunta una sola vez. La respuesta se guarda como el nuevo default
+   (`save_default_payment_method`).
 
-### `_finish_registering_expense(chat_id, user, amount, category, description)`
-Paso final compartido: obtiene un access token vigente, escribe la fila
-en el Sheet, y confirma al usuario. Usado tanto por el camino directo
-(match inmediato) como por el que pasó por la pregunta pendiente.
+### `_resolve_pending_step(chat_id, user, pending, answer)`
+Reemplaza a `_resolve_pending_category` de la Fase C2 — ahora maneja
+**dos** tipos de pregunta pendiente, distinguidos por `pending["step"]`:
+- `"categoria"`: busca si `answer` coincide con una categoría existente
+  (si no, la crea con ese nombre), enseña las palabras clave del gasto
+  original con `extraction.classifier.learn`, limpia el pendiente, y
+  pasa a `_resolve_payment_and_finish` (puede generar una **segunda**
+  pregunta, esta vez de método de pago, si tampoco hay default).
+- `"metodo_pago"`: interpreta `answer` con
+  `extraction.payment.normalize_payment_answer`; si no se reconoce, pide
+  reformular sin perder el progreso. Si se reconoce, lo guarda como
+  default, recupera la categoría ya resuelta (`pending["category"]`), y
+  llama a `_finish_registering_expense`.
+
+Un `pending_expense` sin `step` guardado (de antes de la Fase C3) se
+trata como `"categoria"` por compatibilidad hacia atrás.
+
+### `_finish_registering_expense(chat_id, user, amount, category, description, payment_method)`
+Paso final compartido: obtiene un access token vigente, migra el
+encabezado del Sheet a 5 columnas si hace falta (una sola vez por
+usuario, ver `ensure_payment_method_column` / `mark_sheet_migrated`),
+escribe la fila, y confirma al usuario. Usado tanto por el camino directo
+(match inmediato de categoría y pago) como por los que pasaron por
+alguna pregunta pendiente.
+
+**Manejo especial de token inválido (Fase C4):** a diferencia de
+`_get_valid_access_token` (usada en otros comandos), aquí el refresco de
+token se maneja directamente dentro de la función — si falla, ya se
+tiene categoría y método de pago completamente resueltos, así que en vez
+de perderlos se guardan con `save_pending_retry` para reintento
+automático (ver `_attempt_pending_retries`), y se le avisa al usuario
+que no hace falta reescribir el gasto.
 
 ### `_pending_is_valid(pending) -> bool`
 Compara `pending["created_at"]` contra
 `PENDING_EXPENSE_TIMEOUT_MINUTES` (20 minutos) para decidir si el
-pendiente sigue vigente o ya expiró.
+pendiente sigue vigente o ya expiró. Aplica igual para ambos tipos de
+pregunta (`step`).
 
 ### `_cancel_stale_pending(chat_id)`
-Si hay un gasto pendiente, lo descarta con un aviso breve. Se llama antes
-de ejecutar cualquier comando reconocido (excepto `/cancelar`), para que
-un pendiente viejo no interfiera con el uso normal del bot.
+Si hay una pregunta pendiente (de cualquier tipo), la descarta con un
+aviso breve. Se llama antes de ejecutar cualquier comando reconocido
+(excepto `/cancelar`), para que un pendiente viejo no interfiera con el
+uso normal del bot.
+
+### `handle_pago(chat_id, text)`
+Comando `/pago` (Fase C3): sin argumentos, muestra el default actual (o
+avisa que no hay ninguno); con `default efectivo|tarjeta`, lo configura
+manualmente vía `save_default_payment_method`.
+
+### `handle_corregir(chat_id, text)`
+Comando `/corregir` (Fase C4): lee la última fila del Sheet con
+`get_last_row`, y según el subcomando:
+- `categoria <nueva>` — ajusta el aprendizaje (`unlearn` de la vieja,
+  `learn` de la nueva) y sobreescribe la fila con `update_row`.
+- `pago <efectivo|tarjeta>` — sobreescribe solo la columna de método de
+  pago, sin tocar el `default_payment_method` general del usuario.
+
+Requiere un access token vigente (vía `_get_valid_access_token`, igual
+que `handle_undo`) y avisa si no hay ningún gasto registrado todavía.
 
 ### `_get_valid_access_token(chat_id, user) -> str | None`
-Función compartida por `handle_undo` y `_finish_registering_expense`: descifra
+Función compartida por `handle_undo` y `handle_corregir`: descifra
 el refresh token guardado y lo cambia por un access token vigente. Si
 falla (token expirado o revocado desde la cuenta de Google del usuario),
 le avisa al usuario que use `/reautorizar` (nunca `/start`, para no
-arriesgar la creación de un Sheet duplicado) y regresa `None`.
+arriesgar la creación de un Sheet duplicado) y regresa `None`. (No se
+usa en `_finish_registering_expense` — ver nota de manejo especial
+arriba.)
+
+### `_attempt_pending_retries(chat_id, user, access_token)`
+Fase C4: se llama desde `handle_oauth_callback` justo después de una
+reautorización exitosa de un usuario existente. Reintenta **todos** los
+gastos de `user["pending_retries"]` (si hay), reutilizando el
+`access_token` recién obtenido del intercambio de código — no hace falta
+refrescarlo de nuevo. Confirma los que se registraron con éxito; los que
+vuelven a fallar se quedan guardados (`save_pending_retries`) para el
+siguiente intento, en vez de perderse.
 
 ### `handle_oauth_callback(event)`
 1. Lee `code` y `state` (= `chat_id`) de los query params.
@@ -118,12 +182,12 @@ arriesgar la creación de un Sheet duplicado) y regresa `None`.
 3. Si no viene `refresh_token`, pide reintentar `/start` o `/reautorizar`.
 4. **Revisa si el usuario ya existía** (`get_user`):
    - Si ya existía y tenía `spreadsheet_id` → **no crea un Sheet nuevo**,
-     solo actualiza el refresh token (`update_refresh_token`). Esto evita
-     perder el histórico al reautorizar.
-   - Si no existía → crea el Sheet (`create_expense_sheet`) y guarda todo
-     el registro nuevo (`save_user`).
-5. Confirma al usuario por Telegram y regresa una página HTML simple para
-   el navegador.
+     solo actualiza el refresh token (`update_refresh_token`), confirma
+     al usuario, y llama a `_attempt_pending_retries` (Fase C4) por si
+     había algún gasto esperando esta reconexión.
+   - Si no existía → crea el Sheet (`create_expense_sheet`), guarda todo
+     el registro nuevo (`save_user`), y confirma al usuario.
+5. Regresa una página HTML simple para el navegador.
 
 ## Variables de entorno usadas
 `TELEGRAM_WEBHOOK_SECRET` directamente, y de forma indirecta (vía los
