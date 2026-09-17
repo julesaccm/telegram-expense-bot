@@ -39,6 +39,7 @@ from storage.dynamo_client import (
 from extraction.parser import extract_expense
 from extraction.classifier import classify, learn, unlearn
 from extraction.payment import detect_payment_method, normalize_payment_answer
+from extraction.dates import fecha_hoy_iso, fecha_ayer_iso, parse_fecha_argumento
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
 
@@ -54,6 +55,8 @@ HELP_TEXT = (
     "/corregir — corregir la categoría o método de pago del último gasto\n"
     "/categorias — ver o administrar tus categorías personalizadas\n"
     "/pago — ver o configurar tu método de pago por default\n"
+    "/ayer <gasto> — registrar un gasto con la fecha de ayer\n"
+    "/fecha DD/MM/AAAA <gasto> — registrar un gasto con una fecha específica\n"
     "/cancelar — cancelar un gasto que quedó a medias esperando una respuesta\n"
     "/ayuda — ver este mensaje\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
@@ -106,6 +109,10 @@ def handle_telegram_webhook(event):
             or text.startswith("/pago ")
             or text == "/corregir"
             or text.startswith("/corregir ")
+            or text == "/ayer"
+            or text.startswith("/ayer ")
+            or text == "/fecha"
+            or text.startswith("/fecha ")
         )
         if is_other_command:
             # Si mandas un comando reconocido mientras hay una pregunta
@@ -128,6 +135,10 @@ def handle_telegram_webhook(event):
             handle_pago(chat_id, text)
         elif text == "/corregir" or text.startswith("/corregir "):
             handle_corregir(chat_id, text)
+        elif text == "/ayer" or text.startswith("/ayer "):
+            handle_ayer(chat_id, text)
+        elif text == "/fecha" or text.startswith("/fecha "):
+            handle_fecha(chat_id, text)
         elif text == "/cancelar":
             handle_cancelar(chat_id)
         else:
@@ -412,13 +423,6 @@ def handle_categorias(chat_id, text):
             "en tu Sheet conserva el nombre viejo.",
         )
 
-    elif subcommand == 'modificar':
-        """
-        Caso para enlistar todas las palabras clave de la categoria para eliminar
-        los posibles errores.
-        """
-        return
-
     else:
         send_message(
             chat_id,
@@ -499,7 +503,7 @@ def handle_expense_message(chat_id, text):
         )
         return
 
-    # 1. ¿Hay una pregunta pendiente (categoría o método de pago)? Si sí,
+    # ¿Hay una pregunta pendiente (categoría o método de pago)? Si sí,
     # este mensaje se interpreta SIEMPRE como la respuesta (a menos que
     # ya haya expirado).
     pending = user.get("pending_expense")
@@ -512,8 +516,59 @@ def handle_expense_message(chat_id, text):
             # se procesa como un gasto nuevo, no como una respuesta vieja.
             clear_pending_expense(str(chat_id))
 
-    # 2. Extraer el monto (reutiliza extract_expense de la Fase 6 solo
-    # para esto — la categorización ya no viene de ahí, es el classifier).
+    _process_expense_text(chat_id, user, text, fecha=fecha_hoy_iso())
+
+
+def handle_ayer(chat_id, text):
+    """Comando /ayer <gasto> (Fase D): registra un gasto con la fecha de ayer."""
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(
+            chat_id,
+            "Antes de registrar gastos, necesito que autorices el acceso "
+            "a tu Google Sheet. Manda /start para empezar.",
+        )
+        return
+
+    resto = text[len("/ayer"):].strip()
+    if not resto:
+        send_message(chat_id, "Uso: /ayer <gasto>, ej. /ayer Cena $200")
+        return
+
+    _process_expense_text(chat_id, user, resto, fecha=fecha_ayer_iso())
+
+
+def handle_fecha(chat_id, text):
+    """Comando /fecha DD/MM/AAAA <gasto> (Fase D): registra un gasto con una fecha específica."""
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(
+            chat_id,
+            "Antes de registrar gastos, necesito que autorices el acceso "
+            "a tu Google Sheet. Manda /start para empezar.",
+        )
+        return
+
+    parts = text.split(maxsplit=2)
+    if len(parts) < 3:
+        send_message(chat_id, "Uso: /fecha DD/MM/AAAA <gasto>, ej. /fecha 03/09/2026 Uber $80")
+        return
+
+    fecha_iso, error = parse_fecha_argumento(parts[1])
+    if error:
+        send_message(chat_id, error)
+        return
+
+    _process_expense_text(chat_id, user, parts[2], fecha=fecha_iso)
+
+
+def _process_expense_text(chat_id, user, text, fecha):
+    """
+    Núcleo compartido del registro de un gasto: extracción de monto,
+    clasificación de categoría, y arranque de la resolución de método de
+    pago. Parametrizado por `fecha` (Fase D) para poder reutilizarse
+    tanto en el flujo normal (hoy) como en /ayer y /fecha.
+    """
     expense = extract_expense(text)
     if not expense:
         send_message(
@@ -527,7 +582,7 @@ def handle_expense_message(chat_id, text):
     amount = expense["amount"]
     description = expense["description"]
 
-    # 3. Clasificar con el diccionario de categorías del propio usuario.
+    # Clasificar con el diccionario de categorías del propio usuario.
     categories = _get_or_seed_categories(chat_id, user)
     category = classify(description, categories)
 
@@ -535,7 +590,7 @@ def handle_expense_message(chat_id, text):
         # Sin coincidencia ("cae en Otros"): se pregunta una sola vez.
         save_pending_expense(
             str(chat_id), amount, description,
-            datetime.now(timezone.utc).isoformat(), step="categoria",
+            datetime.now(timezone.utc).isoformat(), step="categoria", fecha=fecha,
         )
         existing_names = ", ".join(categories.keys()) if categories else "(ninguna todavía)"
         send_message(
@@ -547,10 +602,10 @@ def handle_expense_message(chat_id, text):
         )
         return
 
-    _resolve_payment_and_finish(chat_id, user, amount, category, description)
+    _resolve_payment_and_finish(chat_id, user, amount, category, description, fecha)
 
 
-def _resolve_payment_and_finish(chat_id, user, amount, category, description):
+def _resolve_payment_and_finish(chat_id, user, amount, category, description, fecha):
     """
     Resuelve el método de pago (Fase C3) y termina el registro:
     1. Si el mensaje lo menciona explícitamente -> se usa directo.
@@ -560,18 +615,18 @@ def _resolve_payment_and_finish(chat_id, user, amount, category, description):
     """
     mentioned_method = detect_payment_method(description)
     if mentioned_method:
-        _finish_registering_expense(chat_id, user, amount, category, description, mentioned_method)
+        _finish_registering_expense(chat_id, user, amount, category, description, mentioned_method, fecha)
         return
 
     default_method = user.get("default_payment_method")
     if default_method:
-        _finish_registering_expense(chat_id, user, amount, category, description, default_method)
+        _finish_registering_expense(chat_id, user, amount, category, description, default_method, fecha)
         return
 
-    # Ni mención ni default: se pregunta, guardando ya la categoría resuelta.
+    # Ni mención ni default: se pregunta, guardando ya la categoría y fecha resueltas.
     save_pending_expense(
         str(chat_id), amount, description,
-        datetime.now(timezone.utc).isoformat(), step="metodo_pago", category=category,
+        datetime.now(timezone.utc).isoformat(), step="metodo_pago", category=category, fecha=fecha,
     )
     send_message(
         chat_id,
@@ -595,6 +650,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
     step = pending.get("step", "categoria")  # compatibilidad con pendientes de antes de la Fase C3
     amount = float(pending["amount"])  # DynamoDB regresa Decimal, se convierte antes de usarlo
     description = pending["description"]
+    fecha = pending.get("fecha") or fecha_hoy_iso()  # compatibilidad con pendientes de antes de la Fase D
 
     if step == "categoria":
         answer = answer.strip()
@@ -609,7 +665,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
         save_categories(str(chat_id), categories)
         clear_pending_expense(str(chat_id))
 
-        _resolve_payment_and_finish(chat_id, user, amount, category, description)
+        _resolve_payment_and_finish(chat_id, user, amount, category, description, fecha)
         return
 
     if step == "metodo_pago":
@@ -622,7 +678,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
         save_default_payment_method(str(chat_id), method)
         clear_pending_expense(str(chat_id))
 
-        _finish_registering_expense(chat_id, user, amount, category, description, method)
+        _finish_registering_expense(chat_id, user, amount, category, description, method, fecha)
         return
 
     # step desconocido (no debería pasar): se descarta por seguridad.
@@ -631,7 +687,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
     send_message(chat_id, "Tuve un problema con tu gasto pendiente. Intenta registrarlo de nuevo.")
 
 
-def _finish_registering_expense(chat_id, user, amount, category, description, payment_method):
+def _finish_registering_expense(chat_id, user, amount, category, description, payment_method, fecha):
     try:
         refresh_token = encryption.decrypt(user["refresh_token"])
         tokens = google_oauth.refresh_access_token(refresh_token)
@@ -643,7 +699,7 @@ def _finish_registering_expense(chat_id, user, amount, category, description, pa
         # descartarlos, se guardan para reintentar solos en cuanto el
         # usuario haga /reautorizar (ver handle_oauth_callback).
         print(f"Error refrescando el access token (posible revocación): {exc}")
-        save_pending_retry(str(chat_id), amount, category, description, payment_method)
+        save_pending_retry(str(chat_id), amount, category, description, payment_method, fecha)
         send_message(
             chat_id,
             "Tu acceso a Google expiró o fue revocado. Ya guardé los datos de "
@@ -663,7 +719,6 @@ def _finish_registering_expense(chat_id, user, amount, category, description, pa
             # No se detiene el registro por esto — en el peor caso, la
             # columna de método de pago queda sin encabezado esta vez.
 
-    fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     row = [fecha, amount, category, description, payment_method]
 
     try:
@@ -729,7 +784,7 @@ def _attempt_pending_retries(chat_id, user: dict, access_token: str):
                 mark_sheet_migrated(str(chat_id))
                 migrated = True
 
-            fecha = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            fecha = retry.get("fecha") or fecha_hoy_iso()  # compatibilidad con reintentos de antes de la Fase D
             row = [fecha, amount, category, description, payment_method]
             append_expense_row(access_token, spreadsheet_id, row)
             exitosos.append(retry)
