@@ -27,6 +27,10 @@ incluye ya "Método de pago" en la posición correcta. Idempotente. Se
 llama desde `handler._finish_registering_expense` **una sola vez por
 usuario** (con el flag `sheet_migrated` en DynamoDB), no en cada gasto.
 
+### `get_all_rows(access_token, spreadsheet_id) -> list`
+Regresa todas las filas de datos (sin el encabezado), con
+`valueRenderOption=UNFORMATTED_VALUE`. Usado por `/resumen` (Fase E).
+
 ### `get_last_row(access_token, spreadsheet_id) -> tuple[int, list] | None`
 Regresa `(número_de_fila_1indexed, valores)` de la última fila con datos,
 o `None` si el Sheet solo tiene el encabezado. Usa

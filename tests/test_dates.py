@@ -13,7 +13,15 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from extraction.dates import parse_fecha_argumento, hoy_mexico, fecha_hoy_iso, fecha_ayer_iso  # noqa: E402
+from extraction.dates import (  # noqa: E402
+    parse_fecha_argumento,
+    hoy_mexico,
+    fecha_hoy_iso,
+    fecha_ayer_iso,
+    inicio_semana_iso,
+    inicio_mes_iso,
+    inicio_anio_iso,
+)
 
 
 def test_fecha_valida_formato_con_ceros():
@@ -87,3 +95,29 @@ def test_hoy_usa_zona_horaria_de_mexico_no_utc():
         mock_datetime.now.return_value = momento_mexico
         mock_datetime.side_effect = lambda *a, **kw: dt.datetime(*a, **kw)
         assert fecha_hoy_iso() == "2026-09-14"  # sigue siendo 14, no 15
+
+
+# --- Fase E: inicio de periodo (semana/mes/año) ---
+
+def test_inicio_semana_es_lunes():
+    inicio = inicio_semana_iso()
+    hoy = hoy_mexico()
+    lunes_esperado = (hoy - timedelta(days=hoy.weekday())).strftime("%Y-%m-%d")
+    assert inicio == lunes_esperado
+
+
+def test_inicio_semana_nunca_es_posterior_a_hoy():
+    assert inicio_semana_iso() <= fecha_hoy_iso()
+
+
+def test_inicio_mes_es_dia_1():
+    assert inicio_mes_iso() == hoy_mexico().strftime("%Y-%m-01")
+
+
+def test_inicio_anio_es_1_de_enero():
+    assert inicio_anio_iso() == hoy_mexico().strftime("%Y-01-01")
+
+
+def test_orden_de_periodos_semana_mes_anio():
+    # El inicio de año siempre es <= inicio de mes <= inicio de semana <= hoy.
+    assert inicio_anio_iso() <= inicio_mes_iso() <= inicio_semana_iso() <= fecha_hoy_iso()

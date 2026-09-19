@@ -20,6 +20,10 @@ registro normal de gastos (antes usaba UTC).
 ### `fecha_ayer_iso() -> str`
 Fecha de ayer (hora de México), mismo formato. Usado por `/ayer`.
 
+### `inicio_semana_iso()` / `inicio_mes_iso()` / `inicio_anio_iso() -> str`
+Fecha de inicio de la semana (lunes)/mes (día 1)/año (1 de enero)
+actual, hora de México. Usado por `/resumen` (Fase E).
+
 ### `parse_fecha_argumento(text: str) -> tuple[str | None, str | None]`
 Parsea un argumento `DD/MM/AAAA` (acepta con o sin ceros a la izquierda).
 Regresa `(fecha_iso, error)` — exactamente uno de los dos es `None`:

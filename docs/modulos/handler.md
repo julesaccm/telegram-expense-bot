@@ -24,6 +24,7 @@ de Telegram.
 | `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
 | `/ayer <gasto>` | `handle_ayer` | Registra un gasto con la fecha de ayer (Fase D). |
 | `/fecha DD/MM/AAAA <gasto>` | `handle_fecha` | Registra un gasto con una fecha específica (Fase D). Rechaza fechas futuras. |
+| `/resumen semana\|mes\|año` | `handle_resumen` | Desglose de gastos por categoría y método de pago del periodo (Fase E). |
 | `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
 | *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |

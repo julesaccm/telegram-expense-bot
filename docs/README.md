@@ -40,7 +40,7 @@ las decisiones de diseño validadas.
 | B — Categorías personalizadas por usuario (`/categorias`) | ✅ Completa |
 | C — Clasificación con spaCy + método de pago + `/corregir` | ✅ Completa |
 | D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ✅ Completa |
-| E — Resumen de gastos (`/resumen`) | ⬜ Pendiente |
+| E — Resumen de gastos (`/resumen`) | ✅ Completa |
 
 ### Subfases de la Fase C
 
@@ -63,6 +63,7 @@ las decisiones de diseño validadas.
 | `/corregir` | Corrige la categoría o método de pago del último gasto: `/corregir categoria <nueva>` o `/corregir pago <efectivo\|tarjeta>`. |
 | `/ayer <gasto>` | Registra un gasto con la fecha de ayer. |
 | `/fecha DD/MM/AAAA <gasto>` | Registra un gasto con una fecha específica (no futura). |
+| `/resumen semana\|mes\|año` | Desglose de tus gastos por categoría y método de pago del periodo. |
 | `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría o el método de pago. |
 | `/ayuda` | Muestra la lista de comandos disponibles. |
 | *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una pregunta pendiente, si hay una). Clasificación automática con spaCy y detección de método de pago: pregunta solo cuando hace falta, y aprende/recuerda para la próxima. |

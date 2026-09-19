@@ -20,6 +20,7 @@ from sheets.sheets_client import (
     ensure_payment_method_column,
     get_last_row,
     update_row,
+    get_all_rows,
 )
 from storage.dynamo_client import (
     save_user,
@@ -39,7 +40,15 @@ from storage.dynamo_client import (
 from extraction.parser import extract_expense
 from extraction.classifier import classify, learn, unlearn
 from extraction.payment import detect_payment_method, normalize_payment_answer
-from extraction.dates import fecha_hoy_iso, fecha_ayer_iso, parse_fecha_argumento
+from extraction.dates import (
+    fecha_hoy_iso,
+    fecha_ayer_iso,
+    parse_fecha_argumento,
+    inicio_semana_iso,
+    inicio_mes_iso,
+    inicio_anio_iso,
+)
+from reports.summary import summarize
 
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET")
 
@@ -57,6 +66,7 @@ HELP_TEXT = (
     "/pago — ver o configurar tu método de pago por default\n"
     "/ayer <gasto> — registrar un gasto con la fecha de ayer\n"
     "/fecha DD/MM/AAAA <gasto> — registrar un gasto con una fecha específica\n"
+    "/resumen semana|mes|año — ver un resumen de tus gastos por periodo\n"
     "/cancelar — cancelar un gasto que quedó a medias esperando una respuesta\n"
     "/ayuda — ver este mensaje\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
@@ -113,6 +123,8 @@ def handle_telegram_webhook(event):
             or text.startswith("/ayer ")
             or text == "/fecha"
             or text.startswith("/fecha ")
+            or text == "/resumen"
+            or text.startswith("/resumen ")
         )
         if is_other_command:
             # Si mandas un comando reconocido mientras hay una pregunta
@@ -139,6 +151,8 @@ def handle_telegram_webhook(event):
             handle_ayer(chat_id, text)
         elif text == "/fecha" or text.startswith("/fecha "):
             handle_fecha(chat_id, text)
+        elif text == "/resumen" or text.startswith("/resumen "):
+            handle_resumen(chat_id, text)
         elif text == "/cancelar":
             handle_cancelar(chat_id)
         else:
@@ -560,6 +574,66 @@ def handle_fecha(chat_id, text):
         return
 
     _process_expense_text(chat_id, user, parts[2], fecha=fecha_iso)
+
+
+_PERIODOS_RESUMEN = {
+    "semana": ("la semana", inicio_semana_iso),
+    "mes": ("el mes", inicio_mes_iso),
+    "año": ("el año", inicio_anio_iso),
+    "ano": ("el año", inicio_anio_iso),  # por si el teclado no pone la ñ
+    "anio": ("el año", inicio_anio_iso),
+}
+
+
+def handle_resumen(chat_id, text):
+    """Comando /resumen semana|mes|año (Fase E): desglose de gastos por categoría y método de pago."""
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Antes de ver un resumen, autoriza tu cuenta con /start.")
+        return
+
+    parts = text.split(maxsplit=1)
+    if len(parts) < 2 or parts[1].strip().lower() not in _PERIODOS_RESUMEN:
+        send_message(chat_id, "Uso: /resumen semana | mes | año")
+        return
+
+    etiqueta, inicio_fn = _PERIODOS_RESUMEN[parts[1].strip().lower()]
+    fecha_inicio = inicio_fn()
+    fecha_fin = fecha_hoy_iso()
+
+    access_token = _get_valid_access_token(chat_id, user)
+    if not access_token:
+        return  # _get_valid_access_token ya le avisó qué pasó
+
+    try:
+        rows = get_all_rows(access_token, user["spreadsheet_id"])
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error leyendo el Sheet para /resumen: {exc}")
+        send_message(chat_id, "Tuve un problema leyendo tu Sheet. Intenta de nuevo en un momento.")
+        return
+
+    resumen = summarize(rows, fecha_inicio, fecha_fin)
+
+    if resumen["cantidad"] == 0:
+        send_message(chat_id, f"No tienes gastos registrados en {etiqueta} ({fecha_inicio} a {fecha_fin}).")
+        return
+
+    lineas = [f"📊 Resumen de {etiqueta} ({fecha_inicio} a {fecha_fin}):"]
+    categorias_ordenadas = sorted(
+        resumen["por_categoria"].items(), key=lambda kv: kv[1]["total"], reverse=True
+    )
+    for categoria, stats in categorias_ordenadas:
+        plural = "s" if stats["cantidad"] != 1 else ""
+        lineas.append(f"• {categoria}: ${stats['total']:.2f} ({stats['cantidad']} gasto{plural})")
+
+    lineas.append(f"\nTotal: ${resumen['total']:.2f} ({resumen['cantidad']} gastos)")
+
+    if resumen["por_metodo_pago"]:
+        lineas.append("\nPor método de pago:")
+        for metodo, monto in sorted(resumen["por_metodo_pago"].items(), key=lambda kv: -kv[1]):
+            lineas.append(f"• {metodo}: ${monto:.2f}")
+
+    send_message(chat_id, "\n".join(lineas))
 
 
 def _process_expense_text(chat_id, user, text, fecha):

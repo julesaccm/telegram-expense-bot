@@ -35,6 +35,23 @@ def fecha_ayer_iso() -> str:
     return (hoy_mexico() - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
+def inicio_semana_iso() -> str:
+    """Lunes de la semana actual (hora de México), en formato YYYY-MM-DD."""
+    hoy = hoy_mexico()
+    lunes = hoy - timedelta(days=hoy.weekday())
+    return lunes.strftime("%Y-%m-%d")
+
+
+def inicio_mes_iso() -> str:
+    """Primer día del mes actual (hora de México), en formato YYYY-MM-DD."""
+    return hoy_mexico().replace(day=1).strftime("%Y-%m-%d")
+
+
+def inicio_anio_iso() -> str:
+    """Primer día del año actual (hora de México), en formato YYYY-MM-DD."""
+    return hoy_mexico().replace(month=1, day=1).strftime("%Y-%m-%d")
+
+
 def parse_fecha_argumento(text: str) -> tuple[str | None, str | None]:
     """
     Parsea un argumento de fecha en formato DD/MM/AAAA (el que usan los
