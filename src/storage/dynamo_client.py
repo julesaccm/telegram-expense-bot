@@ -94,6 +94,7 @@ def save_pending_expense(
     created_at: str,
     step: str = "categoria",
     category: str | None = None,
+    fecha: str | None = None,
 ) -> None:
     """
     Guarda un gasto a medias, esperando una respuesta del usuario.
@@ -101,8 +102,13 @@ def save_pending_expense(
     "metodo_pago" (Fase C3, cuando la categoría ya se resolvió pero no
     hay mención explícita ni default de método de pago). `category` solo
     aplica cuando `step="metodo_pago"` (la categoría ya resuelta, para no
-    perderla al pasar al siguiente paso). `created_at` es un ISO8601 en
-    UTC, usado para expirarlo si nunca se responde.
+    perderla al pasar al siguiente paso). `fecha` (Fase D, "YYYY-MM-DD")
+    conserva la fecha real del gasto (hoy, ayer, o una específica vía
+    /fecha) mientras se espera la respuesta — sin esto, un gasto de
+    /ayer que necesita preguntar categoría perdería la fecha correcta.
+    `created_at` es un ISO8601 en UTC, usado para expirar el pendiente si
+    nunca se responde (no confundir con `fecha`, que es la fecha del
+    gasto en sí).
 
     Nota: DynamoDB no acepta `float` directamente (exige `Decimal`) — se
     convierte pasando primero por `str` para no arrastrar imprecisión de
@@ -114,6 +120,8 @@ def save_pending_expense(
         "created_at": created_at,
         "step": step,
     }
+    if fecha is not None:
+        pending["fecha"] = fecha
     if category is not None:
         pending["category"] = category
 
@@ -154,14 +162,23 @@ def mark_sheet_migrated(chat_id: str) -> None:
     )
 
 
-def save_pending_retry(chat_id: str, amount: float, category: str, description: str, payment_method: str) -> None:
+def save_pending_retry(
+    chat_id: str, amount: float, category: str, description: str, payment_method: str, fecha: str,
+) -> None:
     """
-    Agrega un gasto totalmente resuelto (monto, categoría, descripción y
-    método de pago ya definidos) a la lista de reintentos pendientes
-    (Fase C4): se usa cuando el guardado en Sheets falla porque el token
-    de Google expiró/fue revocado justo en ese momento. Se guarda en
-    lugar de perderse, para reintentarlo automáticamente en cuanto el
-    usuario haga /reautorizar (ver `handler._attempt_pending_retries`).
+    Agrega un gasto totalmente resuelto (monto, categoría, descripción,
+    método de pago, y fecha real del gasto) a la lista de reintentos
+    pendientes (Fase C4): se usa cuando el guardado en Sheets falla
+    porque el token de Google expiró/fue revocado justo en ese momento.
+    Se guarda en lugar de perderse, para reintentarlo automáticamente en
+    cuanto el usuario haga /reautorizar (ver
+    `handler._attempt_pending_retries`).
+
+    `fecha` (Fase D) es la fecha real en que ocurrió el gasto (hoy, ayer,
+    o una fecha específica) — se conserva tal cual para cuando se
+    reintente, que puede ser días después, para no terminar registrando
+    el gasto con la fecha equivocada (el día del reintento en vez del día
+    real del gasto).
 
     Se AGREGA a una lista (no se sobreescribe) por si el usuario intenta
     registrar más de un gasto mientras el token sigue inválido — así no
@@ -172,6 +189,7 @@ def save_pending_retry(chat_id: str, amount: float, category: str, description: 
         "category": category,
         "description": description,
         "payment_method": payment_method,
+        "fecha": fecha,
     }
     _get_table().update_item(
         Key={"chat_id": str(chat_id)},

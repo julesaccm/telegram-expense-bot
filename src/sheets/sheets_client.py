@@ -83,6 +83,21 @@ def append_expense_row(access_token: str, spreadsheet_id: str, row: list) -> Non
     _request(append_url, access_token, method="POST", body={"values": [row]})
 
 
+def get_all_rows(access_token: str, spreadsheet_id: str) -> list:
+    """
+    Regresa todas las filas de datos del Sheet (sin el encabezado), con
+    valueRenderOption=UNFORMATTED_VALUE para que los montos vengan como
+    números reales, no texto formateado. Usado por /resumen (Fase E).
+    """
+    values_url = (
+        f"{SHEETS_API_URL}/{spreadsheet_id}/values/Gastos!A:E"
+        "?valueRenderOption=UNFORMATTED_VALUE"
+    )
+    data = _request(values_url, access_token, method="GET")
+    rows = data.get("values", [])
+    return rows[1:] if len(rows) > 1 else []
+
+
 def get_last_row(access_token: str, spreadsheet_id: str) -> tuple[int, list] | None:
     """
     Regresa (número_de_fila_1indexed, valores) de la última fila con

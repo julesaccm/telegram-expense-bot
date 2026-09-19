@@ -29,12 +29,14 @@ Guarda/reemplaza el diccionario completo `{categoría: [palabras_clave]}`
 del usuario. Usado por `/categorias` y por el flujo de aprendizaje
 automático (Fase C2, tras resolver una pregunta de categoría pendiente).
 
-### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None) -> None`
+### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None, fecha=None) -> None`
 Guarda un gasto a medias, esperando una respuesta. `step` indica qué se
 está preguntando: `"categoria"` (Fase C2) o `"metodo_pago"` (Fase C3,
 cuando la categoría ya se resolvió pero falta el método de pago).
 `category` solo aplica con `step="metodo_pago"`, para no perder la
-categoría ya resuelta al pasar al siguiente paso.
+categoría ya resuelta al pasar al siguiente paso. `fecha` (Fase D,
+`"YYYY-MM-DD"`) conserva la fecha real del gasto (hoy, ayer, o una
+específica vía `/fecha`) mientras se espera la respuesta.
 
 **Nota sobre tipos:** DynamoDB no acepta `float` directamente — `amount`
 se convierte a `Decimal` (pasando primero por `str` para no arrastrar
@@ -58,14 +60,17 @@ Marca que el Sheet del usuario ya tiene la columna "Método de pago" en
 el encabezado (Fase C3), para que `ensure_payment_method_column` no se
 vuelva a llamar en cada gasto — solo una vez por usuario.
 
-### `save_pending_retry(chat_id, amount, category, description, payment_method) -> None`
+### `save_pending_retry(chat_id, amount, category, description, payment_method, fecha) -> None`
 Agrega (no sobreescribe) un gasto totalmente resuelto a la lista de
 reintentos pendientes (Fase C4) — se usa cuando el guardado en Sheets
 falla por un token de Google inválido/revocado, justo cuando ya se tenía
 todo resuelto. Usa `list_append` con `if_not_exists` de DynamoDB, para
 no perder gastos anteriores si el usuario intenta registrar más de uno
 mientras el token sigue fallando. Probado explícitamente con `moto`
-para confirmar que un segundo elemento no borra al primero.
+para confirmar que un segundo elemento no borra al primero. `fecha`
+(Fase D) conserva la fecha real del gasto — importante porque el
+reintento puede ocurrir días después, y no debe registrarse con la
+fecha del día del reintento en vez de la fecha real del gasto.
 
 ### `save_pending_retries(chat_id, retries: list) -> None`
 Reemplaza la lista completa (usado tras un reintento parcial: se guardan
@@ -103,10 +108,12 @@ histórico — ver `handler.handle_oauth_callback`.
   `default_payment_method` (`"Efectivo"` | `"Tarjeta"`, opcional),
   `sheet_migrated` (booleano, opcional — Fase C3), `pending_expense`
   (mapa opcional: `amount`/`description`/`created_at`/`step`/`category`
-  opcional, solo presente mientras hay una pregunta sin responder),
-  `pending_retries` (lista opcional de gastos totalmente resueltos que
-  fallaron por token inválido — Fase C4, ver
-  `docs/fases/fase-17-corregir-y-reintento.md`)
+  opcional/`fecha` opcional — Fase D, solo presente mientras hay una
+  pregunta sin responder), `pending_retries` (lista opcional de gastos
+  totalmente resueltos, con su `fecha` real, que fallaron por token
+  inválido — Fase C4/D, ver
+  `docs/fases/fase-17-corregir-y-reintento.md` y
+  `docs/fases/fase-18-fechas-pasadas.md`)
 
 ## Permisos requeridos
 El rol de ejecución de Lambda (`telegram-expense-bot-lambda-role`) necesita

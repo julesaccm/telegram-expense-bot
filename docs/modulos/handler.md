@@ -22,6 +22,9 @@ de Telegram.
 | `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
 | `/pago` | `handle_pago` | Ver o configurar el método de pago por default (Fase C3): `/pago` (ver actual), `/pago default efectivo\|tarjeta` (configurar). |
 | `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
+| `/ayer <gasto>` | `handle_ayer` | Registra un gasto con la fecha de ayer (Fase D). |
+| `/fecha DD/MM/AAAA <gasto>` | `handle_fecha` | Registra un gasto con una fecha específica (Fase D). Rechaza fechas futuras. |
+| `/resumen semana\|mes\|año` | `handle_resumen` | Desglose de gastos por categoría y método de pago del periodo (Fase E). |
 | `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
 | *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
@@ -77,15 +80,31 @@ usado tanto por `/start` (primera vez) como por `/reautorizar`
    `_resolve_pending_step`. Si el pendiente ya expiró
    (> `PENDING_EXPENSE_TIMEOUT_MINUTES`), se descarta en silencio y se
    sigue como gasto nuevo.
-3. Llama a `extraction.parser.extract_expense` **solo para el monto y la
+3. Llama a `_process_expense_text` con `fecha=extraction.dates.fecha_hoy_iso()`
+   (hora de México, no UTC).
+
+### `handle_ayer(chat_id, text)` / `handle_fecha(chat_id, text)`
+Comandos `/ayer <gasto>` y `/fecha DD/MM/AAAA <gasto>` (Fase D):
+extraen el texto del gasto (y, en `/fecha`, parsean y validan la fecha
+con `extraction.dates.parse_fecha_argumento`, rechazando fechas futuras
+o mal formadas), y llaman a `_process_expense_text` con la fecha
+correspondiente (`fecha_ayer_iso()` o la fecha parseada) en vez de la de
+hoy.
+
+### `_process_expense_text(chat_id, user, text, fecha)`
+Núcleo compartido del registro de un gasto (Fase D, extraído de lo que
+antes vivía directo en `handle_expense_message`), parametrizado por
+`fecha` para poder reutilizarse en el flujo normal y en `/ayer`/`/fecha`:
+1. Llama a `extraction.parser.extract_expense` **solo para el monto y la
    descripción** (la categorización ya no viene de ahí desde la Fase C).
    Si no se pudo interpretar el monto, pide reformular.
-4. Llama a `extraction.classifier.classify` con las categorías del
+2. Llama a `extraction.classifier.classify` con las categorías del
    usuario (`_get_or_seed_categories`). Si no hay coincidencia, guarda un
-   pendiente con `step="categoria"` y pregunta la categoría **una sola
-   vez**. Si hay coincidencia, pasa a `_resolve_payment_and_finish`.
+   pendiente con `step="categoria"` **y la `fecha` recibida** (para no
+   perderla si hace falta preguntar), y pregunta la categoría una sola
+   vez. Si hay coincidencia, pasa a `_resolve_payment_and_finish`.
 
-### `_resolve_payment_and_finish(chat_id, user, amount, category, description)`
+### `_resolve_payment_and_finish(chat_id, user, amount, category, description, fecha)`
 Resuelve el método de pago (Fase C3), con la misma filosofía de mínima
 fricción que las categorías:
 1. Si `extraction.payment.detect_payment_method` encuentra una mención
@@ -93,13 +112,16 @@ fricción que las categorías:
 2. Si no, pero el usuario ya tiene `default_payment_method` guardado →
    se usa ese, sin preguntar.
 3. Si ninguna de las dos aplica → guarda un pendiente con
-   `step="metodo_pago"` (conservando la categoría ya resuelta) y
-   pregunta una sola vez. La respuesta se guarda como el nuevo default
-   (`save_default_payment_method`).
+   `step="metodo_pago"` (conservando la categoría **y la fecha** ya
+   resueltas) y pregunta una sola vez. La respuesta se guarda como el
+   nuevo default (`save_default_payment_method`).
 
 ### `_resolve_pending_step(chat_id, user, pending, answer)`
 Reemplaza a `_resolve_pending_category` de la Fase C2 — ahora maneja
-**dos** tipos de pregunta pendiente, distinguidos por `pending["step"]`:
+**dos** tipos de pregunta pendiente, distinguidos por `pending["step"]`.
+Recupera `pending.get("fecha") or fecha_hoy_iso()` (compatibilidad hacia
+atrás con pendientes de antes de la Fase D) y la propaga al siguiente
+paso en ambos casos:
 - `"categoria"`: busca si `answer` coincide con una categoría existente
   (si no, la crea con ese nombre), enseña las palabras clave del gasto
   original con `extraction.classifier.learn`, limpia el pendiente, y
@@ -114,7 +136,7 @@ Reemplaza a `_resolve_pending_category` de la Fase C2 — ahora maneja
 Un `pending_expense` sin `step` guardado (de antes de la Fase C3) se
 trata como `"categoria"` por compatibilidad hacia atrás.
 
-### `_finish_registering_expense(chat_id, user, amount, category, description, payment_method)`
+### `_finish_registering_expense(chat_id, user, amount, category, description, payment_method, fecha)`
 Paso final compartido: obtiene un access token vigente, migra el
 encabezado del Sheet a 5 columnas si hace falta (una sola vez por
 usuario, ver `ensure_payment_method_column` / `mark_sheet_migrated`),
