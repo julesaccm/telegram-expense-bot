@@ -55,7 +55,7 @@ def mocked_externals(dynamo_table, sent_messages, written_rows):
          patch("handler.ensure_payment_method_column") as mock_migrate, \
          patch("handler.google_oauth.refresh_access_token") as mock_refresh:
 
-        mock_send.side_effect = lambda chat_id, text: sent_messages.append(text)
+        mock_send.side_effect = lambda chat_id, text, reply_markup=None: sent_messages.append(text)
         mock_append.side_effect = lambda token, sheet_id, row: written_rows.append(row)
         mock_migrate.return_value = None  # no hace nada, solo confirmamos que se llamó
         mock_refresh.return_value = {"access_token": "fake-access-token"}

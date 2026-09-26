@@ -66,7 +66,7 @@ def mocked_externals(dynamo_table, sent_messages, written_rows, sheet_state):
          patch("handler.google_oauth.refresh_access_token") as mock_refresh, \
          patch("handler.google_oauth.exchange_code") as mock_exchange:
 
-        mock_send.side_effect = lambda chat_id, text: sent_messages.append(text)
+        mock_send.side_effect = lambda chat_id, text, reply_markup=None: sent_messages.append(text)
 
         def _append(token, sheet_id, row):
             written_rows.append(row)
