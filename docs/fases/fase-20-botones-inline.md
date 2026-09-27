@@ -15,6 +15,10 @@ Se dividió en 4 subfases, cada una un entregable probado por separado:
 | F2 — Menú principal | `/start` y `/ayuda` muestran un menú de botones. Deshacer, Reautorizar y Ayuda ya quedan 100% funcionales por botón. |
 | F3 — Submenús | Resumen (Semana/Mes/Año), Pago (Efectivo/Tarjeta) y Corregir (Categoría/Pago) quedan resueltos por botón. |
 | F4 — Preguntas pendientes | Las preguntas que el bot hace al registrar un gasto (¿qué categoría? / ¿efectivo o tarjeta?) también traen botones. |
+| F6 — Menú persistente + limpieza | Comandos registrados ante Telegram (`setMyCommands`) para el botón de menú nativo; `/ayuda` menciona los botones. |
+
+Nota de orden: la Fase F5 (gestión de categorías por botón) se dejó para
+el final a propósito — ver sección "Pendiente".
 
 ## F1 — Infraestructura
 
@@ -126,12 +130,43 @@ categoría o `"efectivo"`/`"tarjeta"` como si fuera la respuesta de texto.
   botón viejo de categoría no reescribe nada — se compara
   `pending["step"]` contra el tipo de botón antes de actuar.
 
+## F6 — Menú persistente de Telegram + limpieza
+
+- **`scripts/set_bot_commands.py`** (nuevo): registra ante Telegram
+  (`setMyCommands`) la lista de comandos con su descripción — esto es lo
+  que hace aparecer el botón de menú nativo (el ícono redondo junto al
+  campo de texto) y el autocompletado al escribir "/". Es una
+  configuración de una sola vez, como `setWebhook`
+  (`docs/fases/fase-03-webhook.md`), **no** corre en la Lambda. Sin
+  dependencias externas (solo `urllib`, igual que `telegram/bot.py`).
+  Documentado en `docs/comandos.md`.
+- **`HELP_TEXT`** (`src/handler.py`): una línea nueva ("También puedes
+  tocar los botones de abajo 👇...") para que quien llega por `/ayuda` o
+  por el botón "❓ Ayuda" del menú sepa que existen ambos caminos.
+- **Limpieza**: se revisó `handler.py` en busca de comentarios `TODO`
+  sueltos de fases anteriores del trabajo de botones — no quedaba
+  ninguno (el único `TODO` de F1 se resolvió al implementar el despacho
+  real en F2).
+
+### Nota sobre el "menú persistente"
+El botón de menú nativo de Telegram (el que aparece junto al campo de
+texto cuando hay comandos registrados) es **complementario** al menú de
+botones inline de las Fases F2–F4, no lo reemplaza: uno vive en la barra
+de mensajes (siempre visible, pero solo lista comandos, sin submenús ni
+botones de opciones fijas), el otro vive dentro de un mensaje del chat
+(aparece con `/start`/`/ayuda`, y sí soporta la navegación con submenús
+que se construyó en F3/F4). Se mantienen los dos porque cada uno resuelve
+un momento distinto: el nativo es el atajo rápido para alguien que ya
+sabe qué comando quiere escribir; el inline es la experiencia guiada para
+quien prefiere no escribir nada.
+
 ## Archivos nuevos
 - `src/telegram/keyboards.py`
 - `tests/test_callback_query_routing.py` (F1)
 - `tests/test_menu_principal.py` (F2)
 - `tests/test_submenus_fase3.py` (F3)
 - `tests/test_botones_pendientes.py` (F4)
+- `scripts/set_bot_commands.py` (F6)
 
 ## Archivos modificados
 - `src/telegram/bot.py` — `reply_markup`, `edit_message_text`,
@@ -159,11 +194,8 @@ de spaCy). Desglose de lo nuevo de esta fase: F1 (4), F2 (10), F3 (12),
 F4 (8) — 34 pruebas nuevas.
 
 ## Pendiente
-- **Gestión de categorías por botón** (listar/eliminar por botón;
-  agregar/renombrar seguirán pidiendo texto porque requieren un nombre
-  nuevo). El botón "📂 Categorías" del menú principal sigue remitiendo al
-  comando de texto mientras tanto.
-- **Menú persistente**: configurar el botón de menú nativo de Telegram
-  (`setMyCommands`) y, opcionalmente, un teclado de respuesta fijo con
-  "📋 Menú" siempre visible, para no depender de `/start` o `/ayuda` la
-  primera vez.
+- **Gestión de categorías por botón (Fase F5)** — listar/eliminar por
+  botón; agregar/renombrar seguirán pidiendo texto porque requieren un
+  nombre nuevo. El botón "📂 Categorías" del menú principal sigue
+  remitiendo al comando de texto mientras tanto. Se dejó para el final a
+  propósito, después de F6.

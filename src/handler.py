@@ -79,6 +79,8 @@ HELP_TEXT = (
     "/resumen semana|mes|año — ver un resumen de tus gastos por periodo\n"
     "/cancelar — cancelar un gasto que quedó a medias esperando una respuesta\n"
     "/ayuda — ver este mensaje\n\n"
+    "También puedes tocar los botones de abajo 👇 en vez de escribir el "
+    "comando.\n\n"
     "Para registrar un gasto, solo escríbelo en lenguaje natural, ej. "
     "'Almuerzo $15' o 'Uber 80 pesos con tarjeta'."
 )
