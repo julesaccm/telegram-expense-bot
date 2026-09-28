@@ -26,20 +26,20 @@ de abajo.
 | `/start` | `handle_start` | Conecta la cuenta (primera vez). Si ya existe una cuenta conectada, **no** genera un link nuevo ni crea un Sheet — avisa y sugiere `/reautorizar`. |
 | `/reautorizar` | `handle_reauth` | Genera el link de autorización de Google, sin importar si ya existía cuenta. Usado tanto para primera vez como para reconectar tras una revocación. |
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
-| `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
+| `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B, botones en Fase F5): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
 | `/pago` | `handle_pago` | Ver o configurar el método de pago por default (Fase C3): `/pago` (ver actual), `/pago default efectivo\|tarjeta` (configurar). |
 | `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
 | `/ayer <gasto>` | `handle_ayer` | Registra un gasto con la fecha de ayer (Fase D). |
 | `/fecha DD/MM/AAAA <gasto>` | `handle_fecha` | Registra un gasto con una fecha específica (Fase D). Rechaza fechas futuras. |
 | `/resumen semana\|mes\|año` | `handle_resumen` | Desglose de gastos por categoría y método de pago del periodo (Fase E). |
-| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
+| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (Fase C2/C3) **o** una acción de categorías a medias arrancada por botón (Fase F5) sin aplicar el cambio. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
-| *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
+| *(cualquier otro texto)* | `_try_resolve_pending_category_action` → `handle_expense_message` | Primero se revisa si hay una acción de categorías a medias (Agregar/Renombrar arrancada por botón, Fase F5); si no, se interpreta como un gasto a registrar o como respuesta a una pregunta de categoría/pago pendiente (Fase C2/C3). |
 
 Si llega uno de los comandos reconocidos de la tabla (excepto `/cancelar`,
-que maneja su propio mensaje) mientras hay un gasto pendiente, se cancela
-automáticamente ese pendiente (con aviso breve) antes de ejecutar el
-comando — ver `_cancel_stale_pending`.
+que maneja su propio mensaje) mientras hay un gasto **o** una acción de
+categorías pendiente, se cancela automáticamente (con aviso breve) antes
+de ejecutar el comando — ver `_cancel_stale_pending`.
 
 Todo el bloque de enrutamiento de comandos está envuelto en un
 `try/except` general: si algo inesperado falla, se loguea en CloudWatch y
@@ -255,6 +255,27 @@ tipo de botón tocado (para no aceptar un botón "atrasado" de un paso que
 el pendiente ya superó). Si todo cuadra, llama a `_resolve_pending_step`
 con la respuesta ya resuelta (nombre de categoría, o `"efectivo"` /
 `"tarjeta"`) — la misma función que procesa la respuesta escrita.
+
+### `_dispatch_categorias(chat_id, message_id, resto)`
+Submenú de `/categorias` (Fase F5). `categorias:eliminar(:idx:<i>)` queda
+100% resuelto por botón: valida que no sea la única categoría restante,
+borra y confirma. `categorias:agregar` y `categorias:renombrar(:idx:<i>)`
+no pueden evitar pedir un nombre nuevo por texto (todavía no existe) —
+solo llaman a `_iniciar_pending_category_action` y avisan qué escribir;
+el nombre en sí llega como un mensaje de texto normal, atrapado por
+`_try_resolve_pending_category_action` (ver abajo) antes de llegar a
+`handle_expense_message`.
+
+### `_iniciar_pending_category_action(chat_id, tipo, vieja=None)` / `_try_resolve_pending_category_action(chat_id, text) -> bool`
+Par de funciones de la Fase F5 que implementan el único caso donde un
+botón necesita una respuesta de texto libre: la primera guarda el
+pendiente (`storage.dynamo_client.save_pending_category_action`); la
+segunda se llama en `handle_telegram_webhook` **antes** de
+`handle_expense_message` para cualquier texto que no sea un comando
+reconocido — si hay un pendiente vigente (no expirado, mismo timeout que
+`pending_expense`), interpreta el texto como el nombre nuevo y regresa
+`True` (el mensaje ya se consumió); si no hay nada pendiente, regresa
+`False` y el texto sigue su camino normal como un gasto a registrar.
 
 ### `_volver_al_menu_principal(chat_id, message_id)`
 Redibuja (`edit_message_text`) el mensaje del menú de vuelta al estado

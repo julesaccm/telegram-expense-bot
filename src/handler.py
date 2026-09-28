@@ -20,6 +20,9 @@ from telegram.keyboards import (
     build_corregir_categoria_menu,
     build_pendiente_categoria_menu,
     build_pendiente_pago_menu,
+    build_categorias_menu,
+    build_categorias_eliminar_menu,
+    build_categorias_renombrar_menu,
 )
 from oauth import google_oauth, encryption
 from sheets.sheets_client import (
@@ -40,6 +43,8 @@ from storage.dynamo_client import (
     save_categories,
     save_pending_expense,
     clear_pending_expense,
+    save_pending_category_action,
+    clear_pending_category_action,
     save_default_payment_method,
     mark_sheet_migrated,
     save_pending_retry,
@@ -174,7 +179,8 @@ def handle_telegram_webhook(event):
         elif text == "/cancelar":
             handle_cancelar(chat_id)
         else:
-            handle_expense_message(chat_id, text)
+            if not _try_resolve_pending_category_action(chat_id, text):
+                handle_expense_message(chat_id, text)
     except Exception as exc:  # noqa: BLE001
         print(f"Error inesperado procesando el mensaje: {exc}")
         send_message(chat_id, "Ocurrió un error inesperado de mi lado. Intenta de nuevo en un momento.")
@@ -229,6 +235,8 @@ def _dispatch_callback(chat_id, message_id, data: str):
         _dispatch_corregir(chat_id, message_id, resto)
     elif namespace == "pendiente":
         _dispatch_pendiente(chat_id, message_id, resto)
+    elif namespace == "categorias":
+        _dispatch_categorias(chat_id, message_id, resto)
     else:
         print(f"callback_data no reconocido: {data!r}")
 
@@ -297,6 +305,94 @@ def _dispatch_pendiente(chat_id, message_id, resto: list):
     print(f"callback de pendiente no reconocido: {resto!r}")
 
 
+def _dispatch_categorias(chat_id, message_id, resto: list):
+    """
+    Submenú de categorías (Fase F5): categorias:eliminar(:idx:<i>) queda
+    100% resuelto por botón. categorias:agregar y categorias:renombrar(:idx:<i>)
+    no pueden evitar pedir un nombre nuevo por texto — solo arrancan ese
+    flujo (`_iniciar_pending_category_action`) y lo confirman.
+    """
+    user = get_user(str(chat_id))
+    if not user:
+        send_message(chat_id, "Antes de administrar categorías, autoriza tu cuenta con /start.")
+        return
+
+    categories = _get_or_seed_categories(chat_id, user)
+
+    if not resto:
+        edit_message_text(
+            chat_id, message_id, _formato_lista_categorias(categories), reply_markup=build_categorias_menu()
+        )
+        return
+
+    accion = resto[0]
+
+    if accion == "agregar":
+        _iniciar_pending_category_action(chat_id, "agregar")
+        send_message(chat_id, "Escribe el nombre de la categoría nueva (o manda /cancelar).")
+        _volver_al_menu_principal(chat_id, message_id)
+        return
+
+    if accion == "eliminar":
+        if len(resto) == 1:
+            edit_message_text(
+                chat_id, message_id, "¿Cuál categoría quieres eliminar?",
+                reply_markup=build_categorias_eliminar_menu(list(categories.keys())),
+            )
+            return
+
+        if resto[1] == "idx" and len(resto) > 2:
+            nombres = list(categories.keys())
+            try:
+                key = nombres[int(resto[2])]
+            except (ValueError, IndexError):
+                send_message(chat_id, "Esa categoría ya no existe. Abre el menú de nuevo con /ayuda.")
+                _volver_al_menu_principal(chat_id, message_id)
+                return
+            if len(categories) <= 1:
+                send_message(chat_id, "No puedes eliminar tu única categoría restante.")
+                _volver_al_menu_principal(chat_id, message_id)
+                return
+            del categories[key]
+            save_categories(str(chat_id), categories)
+            send_message(
+                chat_id,
+                f"🗑️ Categoría '{key}' eliminada. Tus gastos ya registrados con "
+                "esa categoría no cambian, solo deja de sugerirse a futuro.",
+            )
+            _volver_al_menu_principal(chat_id, message_id)
+            return
+
+        print(f"callback de categorias eliminar no reconocido: {resto!r}")
+        return
+
+    if accion == "renombrar":
+        if len(resto) == 1:
+            edit_message_text(
+                chat_id, message_id, "¿Cuál categoría quieres renombrar?",
+                reply_markup=build_categorias_renombrar_menu(list(categories.keys())),
+            )
+            return
+
+        if resto[1] == "idx" and len(resto) > 2:
+            nombres = list(categories.keys())
+            try:
+                key = nombres[int(resto[2])]
+            except (ValueError, IndexError):
+                send_message(chat_id, "Esa categoría ya no existe. Abre el menú de nuevo con /ayuda.")
+                _volver_al_menu_principal(chat_id, message_id)
+                return
+            _iniciar_pending_category_action(chat_id, "renombrar", vieja=key)
+            send_message(chat_id, f"Escribe el nuevo nombre para '{key}' (o manda /cancelar).")
+            _volver_al_menu_principal(chat_id, message_id)
+            return
+
+        print(f"callback de categorias renombrar no reconocido: {resto!r}")
+        return
+
+    print(f"callback de categorias no reconocido: {resto!r}")
+
+
 def _volver_al_menu_principal(chat_id, message_id):
     """Redibuja el mensaje del menú (Fase 3) para que quede listo para el siguiente tap."""
     if message_id is not None:
@@ -343,12 +439,19 @@ def _dispatch_menu(chat_id, message_id, resto: list):
         )
         return
 
-    if accion in _MENU_ACCIONES_LISTAS:
-        _MENU_ACCIONES_LISTAS[accion](chat_id)
+    if accion == "categorias":
+        user = get_user(str(chat_id))
+        if not user:
+            send_message(chat_id, "Antes de administrar categorías, autoriza tu cuenta con /start.")
+            return
+        categories = _get_or_seed_categories(chat_id, user)
+        edit_message_text(
+            chat_id, message_id, _formato_lista_categorias(categories), reply_markup=build_categorias_menu()
+        )
         return
 
-    if accion in _MENU_ACCIONES_PENDIENTES:
-        send_message(chat_id, _MENU_ACCIONES_PENDIENTES[accion])
+    if accion in _MENU_ACCIONES_LISTAS:
+        _MENU_ACCIONES_LISTAS[accion](chat_id)
         return
 
     print(f"acción de menú no reconocida: {accion!r}")
@@ -446,20 +549,113 @@ def _dispatch_corregir(chat_id, message_id, resto: list):
 
 
 def _cancel_stale_pending(chat_id):
-    """Si hay una pregunta pendiente (categoría o método de pago), la descarta silenciosamente (con aviso breve)."""
+    """
+    Si hay un gasto o una acción de categorías a medias (Fase F5), la
+    descarta silenciosamente (con aviso breve) — se llama cuando llega un
+    comando reconocido distinto, para no dejar nada "atorado" esperando
+    una respuesta que ya no va a llegar.
+    """
     user = get_user(str(chat_id))
-    if user and user.get("pending_expense"):
+    if not user:
+        return
+    if user.get("pending_expense"):
         clear_pending_expense(str(chat_id))
         send_message(chat_id, "(Cancelé el gasto que tenías a medias esperando tu respuesta.)")
+    if user.get("pending_category_action"):
+        clear_pending_category_action(str(chat_id))
+        send_message(chat_id, "(Cancelé la edición de categorías que tenías a medias.)")
 
 
 def handle_cancelar(chat_id):
     user = get_user(str(chat_id))
+
+    if user and user.get("pending_category_action"):
+        clear_pending_category_action(str(chat_id))
+        send_message(chat_id, "Cancelado. No se hizo ningún cambio a tus categorías.")
+        return
+
     if not user or not user.get("pending_expense"):
         send_message(chat_id, "No hay ningún gasto pendiente que cancelar.")
         return
     clear_pending_expense(str(chat_id))
     send_message(chat_id, "Cancelado. Ese gasto no se registró.")
+
+
+def _iniciar_pending_category_action(chat_id, tipo: str, vieja: str | None = None):
+    """Arranca el flujo de texto para agregar/renombrar una categoría (Fase F5, ver build_categorias_menu)."""
+    created_at = datetime.now(timezone.utc).isoformat()
+    save_pending_category_action(str(chat_id), tipo, created_at, vieja=vieja)
+
+
+def _try_resolve_pending_category_action(chat_id, text: str) -> bool:
+    """
+    Si el usuario tiene una acción de categorías a medias (arrancada por
+    botón: Agregar o Renombrar, Fase F5), interpreta este mensaje de texto
+    como la respuesta (el nombre nuevo) en vez de como un gasto a
+    registrar. Regresa True si se consumió el mensaje así, False si no
+    había nada pendiente y el mensaje debe seguir su camino normal
+    (`handle_expense_message`).
+    """
+    user = get_user(str(chat_id))
+    if not user:
+        return False
+
+    pending = user.get("pending_category_action")
+    if not pending:
+        return False
+
+    if not _pending_is_valid(pending):
+        clear_pending_category_action(str(chat_id))
+        return False  # expiró en silencio; el mensaje se trata como uno nuevo
+
+    tipo = pending.get("type")
+    categories = _get_or_seed_categories(chat_id, user)
+    nombre_nuevo = text.strip()
+
+    if not nombre_nuevo:
+        send_message(chat_id, "Ese nombre no es válido. Escribe el nombre, o manda /cancelar.")
+        return True
+
+    if tipo == "agregar":
+        if _find_category_key(categories, nombre_nuevo):
+            send_message(chat_id, f"Ya tienes una categoría llamada '{nombre_nuevo}'.")
+            clear_pending_category_action(str(chat_id))
+            return True
+        categories[nombre_nuevo] = []
+        save_categories(str(chat_id), categories)
+        clear_pending_category_action(str(chat_id))
+        send_message(chat_id, f"✅ Categoría '{nombre_nuevo}' agregada.")
+        return True
+
+    if tipo == "renombrar":
+        vieja = pending.get("vieja", "")
+        key = _find_category_key(categories, vieja)
+        if not key:
+            send_message(chat_id, f"Ya no encontré la categoría '{vieja}' (¿la eliminaste mientras tanto?).")
+            clear_pending_category_action(str(chat_id))
+            return True
+        if _find_category_key(categories, nombre_nuevo):
+            send_message(
+                chat_id,
+                f"Ya existe una categoría llamada '{nombre_nuevo}'. Elimina una "
+                "de las dos primero si quieres combinarlas.",
+            )
+            clear_pending_category_action(str(chat_id))
+            return True
+        categories[nombre_nuevo] = categories.pop(key)
+        save_categories(str(chat_id), categories)
+        clear_pending_category_action(str(chat_id))
+        send_message(
+            chat_id,
+            f"✅ '{key}' ahora se llama '{nombre_nuevo}'. El historial ya "
+            "registrado en tu Sheet conserva el nombre viejo.",
+        )
+        return True
+
+    # Tipo desconocido: no debería pasar, pero no nos quedamos atorados.
+    print(f"pending_category_action con type desconocido: {pending!r}")
+    clear_pending_category_action(str(chat_id))
+    return False
 
 
 def handle_pago(chat_id, text):
@@ -802,7 +998,8 @@ def _find_category_key(categories: dict, name: str) -> str | None:
     return None
 
 
-def _send_categories_list(chat_id, categories: dict):
+def _formato_lista_categorias(categories: dict) -> str:
+    """Texto de '📂 Tus categorías: ...', compartido entre /categorias (texto) y el submenú de botones (Fase 5)."""
     lines = ["📂 Tus categorías:"]
     for name, keywords in categories.items():
         if keywords:
@@ -811,11 +1008,18 @@ def _send_categories_list(chat_id, categories: dict):
             lines.append(f"• {name}: {preview}{extra}")
         else:
             lines.append(f"• {name}: (sin palabras clave aún)")
-    lines.append("")
-    lines.append("Agregar: /categorias agregar <nombre>")
-    lines.append("Eliminar: /categorias eliminar <nombre>")
-    lines.append("Renombrar: /categorias renombrar <vieja>, <nueva>")
-    send_message(chat_id, "\n".join(lines))
+    return "\n".join(lines)
+
+
+def _send_categories_list(chat_id, categories: dict):
+    lines = [
+        _formato_lista_categorias(categories),
+        "",
+        "Agregar: /categorias agregar <nombre>",
+        "Eliminar: /categorias eliminar <nombre>",
+        "Renombrar: /categorias renombrar <vieja>, <nueva>",
+    ]
+    send_message(chat_id, "\n".join(lines), reply_markup=build_categorias_menu())
 
 
 def handle_expense_message(chat_id, text):
@@ -1267,11 +1471,4 @@ _MENU_ACCIONES_LISTAS = {
     "deshacer": handle_undo,
     "reautorizar": handle_reauth,
     "ayuda": lambda chat_id: send_message(chat_id, HELP_TEXT, reply_markup=build_main_menu()),
-}
-
-# Acciones que todavía necesitan su propio submenú/flujo (Fase 5 para
-# Categorías). Por ahora el botón le recuerda al usuario el comando de
-# texto equivalente, en vez de fingir una funcionalidad que aún no existe.
-_MENU_ACCIONES_PENDIENTES = {
-    "categorias": "Por ahora usa: /categorias, /categorias agregar <nombre>, eliminar <nombre> o renombrar <vieja>, <nueva>\n(este botón se completa muy pronto).",
 }

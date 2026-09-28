@@ -41,7 +41,7 @@ las decisiones de diseño validadas.
 | C — Clasificación con spaCy + método de pago + `/corregir` | ✅ Completa |
 | D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ✅ Completa |
 | E — Resumen de gastos (`/resumen`) | ✅ Completa |
-| F — Botones inline (Telegram) además de comandos de texto | 🚧 En progreso (F1–F4 y F6 completas, falta F5, ver abajo) |
+| F — Botones inline (Telegram) además de comandos de texto | ✅ Completa (F1–F6) |
 
 ### Subfases de la Fase C
 
@@ -61,7 +61,7 @@ las decisiones de diseño validadas.
 | F3 — Submenús de Resumen, Pago y Corregir | ✅ Completa |
 | F4 — Botones en las preguntas pendientes (categoría / método de pago) | ✅ Completa |
 | F6 — Menú persistente de Telegram (`setMyCommands`) + limpieza | ✅ Completa |
-| F5 — Gestión de categorías por botón | ⏳ Pendiente (a propósito, se dejó para el final) |
+| F5 — Gestión de categorías por botón | ✅ Completa (implementada al final, a propósito) |
 
 ## Comandos del bot (referencia rápida)
 

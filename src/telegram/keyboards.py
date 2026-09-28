@@ -34,9 +34,8 @@ def build_main_menu() -> dict:
     """
     Menú principal (Fase 2): los botones que ya están completamente
     resueltos (Deshacer, Reautorizar, Ayuda) llaman directo a la misma
-    lógica que sus comandos de texto. Resumen, Pago y Corregir abren su
-    propio submenú (Fase 3). Categorías todavía no tiene submenú (Fase 5);
-    por ahora ese botón responde con la instrucción del comando equivalente.
+    lógica que sus comandos de texto. Resumen, Pago, Corregir y
+    Categorías abren su propio submenú (Fases 3 y 5).
     """
     return inline_keyboard([
         [("📊 Resumen", "menu:resumen")],
@@ -109,3 +108,35 @@ def build_pendiente_pago_menu() -> dict:
     return inline_keyboard([
         [("💵 Efectivo", "pendiente:pago:efectivo"), ("💳 Tarjeta", "pendiente:pago:tarjeta")],
     ])
+
+
+def build_categorias_menu() -> dict:
+    """
+    Submenú de /categorias (Fase 5): Agregar y Renombrar necesitan un
+    nombre que todavía no existe, así que solo arrancan el flujo de texto
+    (ver `_iniciar_pending_category_action` en handler.py) — no se puede
+    evitar escribir ahí. Eliminar sí queda 100% resuelto por botón.
+    """
+    return inline_keyboard([
+        [("➕ Agregar", "categorias:agregar"), ("✏️ Renombrar", "categorias:renombrar")],
+        [("🗑️ Eliminar", "categorias:eliminar")],
+        [("⬅️ Menú", "menu:volver")],
+    ])
+
+
+def build_categorias_eliminar_menu(category_names: list[str]) -> dict:
+    """Elegir cuál categoría eliminar (Fase 5): un botón por categoría, referenciada por índice."""
+    rows = [[(name, f"categorias:eliminar:idx:{i}")] for i, name in enumerate(category_names)]
+    rows.append([("⬅️ Menú", "menu:volver")])
+    return inline_keyboard(rows)
+
+
+def build_categorias_renombrar_menu(category_names: list[str]) -> dict:
+    """
+    Elegir cuál categoría renombrar (Fase 5). El nombre nuevo no se puede
+    resolver con un botón (todavía no existe), así que tocar una de estas
+    solo arranca el flujo de texto para el nombre nuevo.
+    """
+    rows = [[(name, f"categorias:renombrar:idx:{i}")] for i, name in enumerate(category_names)]
+    rows.append([("⬅️ Menú", "menu:volver")])
+    return inline_keyboard(rows)

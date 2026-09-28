@@ -7,7 +7,9 @@ como forma alterna de usar casi todo el bot, sin quitar los comandos de
 texto — ambos caminos conviven y llaman a la misma lógica interna, nunca
 hay dos implementaciones de una misma acción.
 
-Se dividió en 4 subfases, cada una un entregable probado por separado:
+Se dividió en 6 subfases, cada una un entregable probado por separado
+(F5 se implementó al final, después de F6, por decisión explícita
+durante el desarrollo):
 
 | Subfase | Qué agrega |
 | --- | --- |
@@ -16,9 +18,10 @@ Se dividió en 4 subfases, cada una un entregable probado por separado:
 | F3 — Submenús | Resumen (Semana/Mes/Año), Pago (Efectivo/Tarjeta) y Corregir (Categoría/Pago) quedan resueltos por botón. |
 | F4 — Preguntas pendientes | Las preguntas que el bot hace al registrar un gasto (¿qué categoría? / ¿efectivo o tarjeta?) también traen botones. |
 | F6 — Menú persistente + limpieza | Comandos registrados ante Telegram (`setMyCommands`) para el botón de menú nativo; `/ayuda` menciona los botones. |
+| F5 — Gestión de categorías | Agregar/Eliminar/Renombrar categorías por botón (Eliminar 100% resuelto; Agregar/Renombrar arrancan por botón y piden el nombre por texto). |
 
-Nota de orden: la Fase F5 (gestión de categorías por botón) se dejó para
-el final a propósito — ver sección "Pendiente".
+Nota de orden: la Fase F5 se implementó al final a propósito (después de
+F6), por decisión explícita durante el desarrollo.
 
 ## F1 — Infraestructura
 
@@ -160,6 +163,43 @@ un momento distinto: el nativo es el atajo rápido para alguien que ya
 sabe qué comando quiere escribir; el inline es la experiencia guiada para
 quien prefiere no escribir nada.
 
+## F5 — Gestión de categorías por botón
+
+Botón "📂 Categorías" del menú principal → ya no manda el texto interino
+de las Fases 2–4, abre el submenú real (`build_categorias_menu`): Agregar
+/ Renombrar / Eliminar.
+
+- **Eliminar** (`categorias:eliminar` → `categorias:eliminar:idx:<i>`)
+  queda **100% resuelto por botón**: lista las categorías existentes
+  (por índice, mismo esquema que Corregir/Preguntas pendientes), tocar
+  una la elimina de inmediato — respetando la misma regla que el comando
+  de texto (no se puede eliminar la única categoría restante).
+- **Agregar** (`categorias:agregar`) y **Renombrar**
+  (`categorias:renombrar` → `categorias:renombrar:idx:<i>`) no pueden
+  evitar pedir un nombre nuevo por texto — el nombre todavía no existe,
+  no hay nada que listar como botón. El botón solo **arranca** ese flujo:
+  guarda un `pending_category_action` (nuevo campo en Dynamo, análogo a
+  `pending_expense` pero para esto) con `type="agregar"` o
+  `type="renombrar"` (+ `vieja` en este segundo caso), y le dice al
+  usuario qué escribir. El siguiente mensaje de texto se intercepta
+  **antes** de `handle_expense_message`
+  (`_try_resolve_pending_category_action` en
+  `handle_telegram_webhook`) y se interpreta como la respuesta, no como
+  un gasto nuevo.
+- Mismo criterio de expiración que `pending_expense`
+  (`PENDING_EXPENSE_TIMEOUT_MINUTES`, 20 min): un pendiente de categorías
+  viejo no revive, el siguiente texto se trata normal.
+- `/cancelar` y "llega otro comando reconocido mientras hay un pendiente"
+  (`_cancel_stale_pending`) ahora también cancelan una acción de
+  categorías a medias, con el mismo patrón que ya usaban para un gasto a
+  medias.
+
+### Refactor de `/categorias` (texto)
+`_send_categories_list` ahora arma el texto con un helper compartido
+(`_formato_lista_categorias`) que también usa el submenú de botones — un
+solo lugar que decide cómo se ve la lista de categorías, sin importar si
+se llegó por `/categorias` o tocando el botón del menú.
+
 ## Archivos nuevos
 - `src/telegram/keyboards.py`
 - `tests/test_callback_query_routing.py` (F1)
@@ -167,6 +207,7 @@ quien prefiere no escribir nada.
 - `tests/test_submenus_fase3.py` (F3)
 - `tests/test_botones_pendientes.py` (F4)
 - `scripts/set_bot_commands.py` (F6)
+- `tests/test_categorias_botones.py` (F5)
 
 ## Archivos modificados
 - `src/telegram/bot.py` — `reply_markup`, `edit_message_text`,
@@ -189,13 +230,17 @@ la firma del mock en los 5 archivos (`tests/test_pending_expense_flow.py`,
 `reply_markup=None`.
 
 ## Pruebas
-138 pruebas en total pasan (suite completa, incluyendo las que dependen
-de spaCy). Desglose de lo nuevo de esta fase: F1 (4), F2 (10), F3 (12),
-F4 (8) — 34 pruebas nuevas.
+151 pruebas en total pasan (suite completa, incluyendo las que dependen
+de spaCy). Desglose de lo nuevo del trabajo de botones: F1 (4), F2 (10),
+F3 (12), F4 (8), F5 (13) — 47 pruebas nuevas. F6 no agregó pruebas
+propias (es configuración externa vía `scripts/set_bot_commands.py`, sin
+lógica nueva en `handler.py` más allá de la línea añadida a `HELP_TEXT`,
+ya cubierta por las pruebas existentes de `/ayuda`).
 
 ## Pendiente
-- **Gestión de categorías por botón (Fase F5)** — listar/eliminar por
-  botón; agregar/renombrar seguirán pidiendo texto porque requieren un
-  nombre nuevo. El botón "📂 Categorías" del menú principal sigue
-  remitiendo al comando de texto mientras tanto. Se dejó para el final a
-  propósito, después de F6.
+Con F1–F6 completas, no queda ninguna subfase planeada pendiente del
+trabajo de botones inline. Ideas para una fase futura, no comprometidas:
+- Un botón de menú/regreso dentro del submenú de "Otra (escribir)" de
+  categoría (Fase F4) para cancelar sin tener que escribir `/cancelar`.
+- Confirmación con botones "¿Seguro?" antes de eliminar una categoría con
+  muchas palabras clave aprendidas.

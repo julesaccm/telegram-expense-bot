@@ -140,6 +140,36 @@ def clear_pending_expense(chat_id: str) -> None:
     )
 
 
+def save_pending_category_action(chat_id: str, action_type: str, created_at: str, vieja: str | None = None) -> None:
+    """
+    Guarda una acción de administración de categorías a medias, esperando
+    texto libre del usuario (Fase F5). `action_type` es "agregar" o
+    "renombrar" — las dos únicas acciones de /categorias que no se pueden
+    resolver con un botón porque necesitan un nombre que todavía no
+    existe. `vieja` solo aplica a "renombrar": la categoría que se está
+    renombrando (para saber cuál sobreescribir cuando llegue el nombre
+    nuevo). `created_at` es un ISO8601 en UTC, para expirar el pendiente
+    si nunca se responde — mismo criterio que `pending_expense`.
+    """
+    pending = {"type": action_type, "created_at": created_at}
+    if vieja is not None:
+        pending["vieja"] = vieja
+
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_category_action = :pending",
+        ExpressionAttributeValues={":pending": pending},
+    )
+
+
+def clear_pending_category_action(chat_id: str) -> None:
+    """Elimina la acción de categorías pendiente (ya se resolvió, se canceló, o expiró)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="REMOVE pending_category_action",
+    )
+
+
 def save_default_payment_method(chat_id: str, method: str) -> None:
     """Guarda el método de pago por default del usuario ('Efectivo' o 'Tarjeta')."""
     _get_table().update_item(

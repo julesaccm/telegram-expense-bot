@@ -19,6 +19,9 @@ separados por `:`, que `handler._dispatch_callback` parte y enruta:
 - `pendiente:categoria:idx:<i>` / `pendiente:categoria:otra` /
   `pendiente:pago:<efectivo|tarjeta>` — respuesta a una pregunta pendiente
   (categoría o método de pago de un gasto que se está registrando).
+- `categorias:eliminar` / `categorias:eliminar:idx:<i>` /
+  `categorias:agregar` / `categorias:renombrar` /
+  `categorias:renombrar:idx:<i>` — submenú de gestión de categorías.
 
 Las categorías se referencian **por índice** (`idx:<i>`, contra
 `list(categories.keys())` en el momento del tap) y no por nombre, para no
@@ -66,6 +69,24 @@ que se está registrando.
 ### `build_pendiente_pago_menu() -> dict`
 Pregunta pendiente "¿efectivo o tarjeta?" (Fase F4): Efectivo / Tarjeta,
 sin botón "Volver" (mismo motivo que arriba).
+
+### `build_categorias_menu() -> dict`
+Submenú de `/categorias` (Fase F5): Agregar / Renombrar / Eliminar +
+"⬅️ Menú". Agregar y Renombrar no pueden evitar pedir un nombre por texto
+(la categoría nueva todavía no existe) — el botón solo arranca ese flujo
+(`handler._iniciar_pending_category_action`).
+
+### `build_categorias_eliminar_menu(category_names: list[str]) -> dict`
+Hoja de "Categorías → Eliminar" (Fase F5): un botón por categoría
+existente, referenciada por índice (mismo motivo que en Corregir), más
+"⬅️ Menú". Tocar una la elimina de inmediato — sí queda 100% resuelto por
+botón, sin pedir texto.
+
+### `build_categorias_renombrar_menu(category_names: list[str]) -> dict`
+Hoja de "Categorías → Renombrar" (Fase F5): un botón por categoría
+existente (para elegir cuál renombrar), más "⬅️ Menú". El nombre nuevo no
+se puede resolver con un botón (todavía no existe), así que tocar una
+categoría aquí solo arranca el flujo de texto para el nombre nuevo.
 
 ## Dependencias
 Ninguna — funciones puras, sin llamadas de red ni a otros módulos.
