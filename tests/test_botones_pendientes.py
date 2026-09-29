@@ -57,14 +57,30 @@ def written_rows():
     return []
 
 
+@pytest.fixture
+def edited_markups():
+    return []  # (chat_id, message_id, reply_markup) de cada edit_message_reply_markup
+
+
 @pytest.fixture(autouse=True)
-def mocked_externals(dynamo_table, sent, written_rows):
+def mocked_externals(dynamo_table, sent, written_rows, edited_markups):
     with patch("handler.send_message") as mock_send, \
+         patch("handler.edit_message_reply_markup") as mock_edit_markup, \
          patch("handler.answer_callback_query"), \
          patch("handler.append_expense_row") as mock_append, \
          patch("handler.ensure_payment_method_column", return_value=None), \
          patch("handler.google_oauth.refresh_access_token", return_value={"access_token": "fake"}):
-        mock_send.side_effect = lambda chat_id, text, reply_markup=None: sent.append((chat_id, text, reply_markup))
+        _next_message_id = [1000]
+
+        def _send(chat_id, text, reply_markup=None):
+            sent.append((chat_id, text, reply_markup))
+            _next_message_id[0] += 1
+            return _next_message_id[0]  # simula el message_id que regresa Telegram
+        mock_send.side_effect = _send
+
+        mock_edit_markup.side_effect = lambda chat_id, message_id, reply_markup: edited_markups.append(
+            (chat_id, message_id, reply_markup)
+        )
 
         def _append(token, sheet_id, row):
             written_rows.append(row)
@@ -229,3 +245,81 @@ def test_boton_de_pendiente_expirado_no_revienta(sent):
     handler.handle_telegram_webhook(_callback_event("pendiente:categoria:idx:0"))
 
     assert any("expiró o no aplica" in t.lower() for _, t, _ in sent)
+
+
+# ------------------------------------------------- Quitar el teclado (F4.1) --
+
+def test_responder_por_texto_quita_el_teclado_de_la_pregunta(sent, edited_markups):
+    """
+    El mensaje "¿qué categoría...?" trae botones; una vez que el usuario
+    responde ESCRIBIENDO (no tocando un botón), ese teclado debe quitarse
+    igual — no solo cuando se responde por botón.
+    """
+    import handler
+    _setup_user(default_payment_method="Efectivo")  # una sola pregunta, no dos
+
+    handler.handle_telegram_webhook(_message_event("Cosa rara $50"))
+    user = handler.get_user("123")
+    pregunta_message_id = user["pending_expense"]["question_message_id"]
+
+    handler.handle_telegram_webhook(_message_event("Salud"))  # responde escribiendo
+
+    assert len(edited_markups) == 1
+    chat_id, message_id, reply_markup = edited_markups[0]
+    assert message_id == pregunta_message_id
+    assert reply_markup == {"inline_keyboard": []}
+
+
+def test_responder_por_boton_quita_el_teclado_de_la_pregunta(sent, edited_markups):
+    import handler
+    _setup_user(default_payment_method="Efectivo")
+
+    handler.handle_telegram_webhook(_message_event("Cosa rara $50"))
+    user = handler.get_user("123")
+    pregunta_message_id = user["pending_expense"]["question_message_id"]
+
+    handler.handle_telegram_webhook(_callback_event("pendiente:categoria:idx:0"))
+
+    assert len(edited_markups) == 1
+    assert edited_markups[0][1] == pregunta_message_id
+    assert edited_markups[0][2] == {"inline_keyboard": []}
+
+
+def test_quita_el_teclado_de_cada_pregunta_por_separado(sent, edited_markups):
+    """
+    Categoría sin default de pago -> hay DOS preguntas seguidas (categoría,
+    luego pago), cada una con su propio mensaje. Al responder ambas, se
+    deben quitar los DOS teclados, cada uno del mensaje correcto (no el
+    mismo mensaje dos veces).
+    """
+    import handler
+    _setup_user()  # sin default_payment_method -> también preguntará el pago
+
+    handler.handle_telegram_webhook(_message_event("Cosa rara $50"))
+    user = handler.get_user("123")
+    id_pregunta_categoria = user["pending_expense"]["question_message_id"]
+
+    handler.handle_telegram_webhook(_message_event("Salud"))  # responde la categoría
+    user = handler.get_user("123")
+    id_pregunta_pago = user["pending_expense"]["question_message_id"]
+    assert id_pregunta_pago != id_pregunta_categoria
+
+    handler.handle_telegram_webhook(_callback_event("pendiente:pago:tarjeta"))  # responde el pago
+
+    assert len(edited_markups) == 2
+    ids_editados = {m for _, m, _ in edited_markups}
+    assert ids_editados == {id_pregunta_categoria, id_pregunta_pago}
+
+
+def test_responder_con_metodo_de_pago_invalido_no_quita_el_teclado_todavia(sent, edited_markups):
+    """Si la respuesta de pago no se reconoce y el bot vuelve a preguntar, el teclado original debe seguir intacto."""
+    import handler
+    _setup_user(categories={"Comida": ["almuerzo"], "Otros": []})  # clasifica directo, sin default de pago
+
+    handler.handle_telegram_webhook(_message_event("Almuerzo $15"))
+    handler.handle_telegram_webhook(_message_event("no sé"))  # ni "efectivo" ni "tarjeta"
+
+    assert any("no reconocí esa opción" in t.lower() for _, t, _ in sent)
+    assert len(edited_markups) == 0
+    user = handler.get_user("123")
+    assert user.get("pending_expense")  # sigue pendiente

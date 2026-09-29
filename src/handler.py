@@ -10,7 +10,7 @@ import json
 import os
 from datetime import datetime, timezone, timedelta
 
-from telegram.bot import send_message, answer_callback_query, edit_message_text
+from telegram.bot import send_message, answer_callback_query, edit_message_text, edit_message_reply_markup
 from telegram.keyboards import (
     build_main_menu,
     build_resumen_menu,
@@ -23,6 +23,7 @@ from telegram.keyboards import (
     build_categorias_menu,
     build_categorias_eliminar_menu,
     build_categorias_renombrar_menu,
+    remove_keyboard,
 )
 from oauth import google_oauth, encryption
 from sheets.sheets_client import (
@@ -1177,18 +1178,19 @@ def _process_expense_text(chat_id, user, text, fecha):
 
     if not category:
         # Sin coincidencia ("cae en Otros"): se pregunta una sola vez.
-        save_pending_expense(
-            str(chat_id), amount, description,
-            datetime.now(timezone.utc).isoformat(), step="categoria", fecha=fecha,
-        )
         existing_names = ", ".join(categories.keys()) if categories else "(ninguna todavía)"
-        send_message(
+        question_message_id = send_message(
             chat_id,
             f"¿Qué categoría es este gasto de ${amount:.2f}?\n"
             f"Tus categorías: {existing_names}\n"
             "Toca una de abajo, escribe una nueva (se crea sola), o manda "
             "/cancelar si no quieres registrar este gasto.",
             reply_markup=build_pendiente_categoria_menu(list(categories.keys())),
+        )
+        save_pending_expense(
+            str(chat_id), amount, description,
+            datetime.now(timezone.utc).isoformat(), step="categoria", fecha=fecha,
+            question_message_id=question_message_id,
         )
         return
 
@@ -1214,16 +1216,17 @@ def _resolve_payment_and_finish(chat_id, user, amount, category, description, fe
         return
 
     # Ni mención ni default: se pregunta, guardando ya la categoría y fecha resueltas.
-    save_pending_expense(
-        str(chat_id), amount, description,
-        datetime.now(timezone.utc).isoformat(), step="metodo_pago", category=category, fecha=fecha,
-    )
-    send_message(
+    question_message_id = send_message(
         chat_id,
         f"¿Este gasto de ${amount:.2f} ({category}) fue en Efectivo o Tarjeta?\n"
         "Lo voy a recordar como tu opción por default para la próxima "
         "(puedes cambiarlo luego con /pago).",
         reply_markup=build_pendiente_pago_menu(),
+    )
+    save_pending_expense(
+        str(chat_id), amount, description,
+        datetime.now(timezone.utc).isoformat(), step="metodo_pago", category=category, fecha=fecha,
+        question_message_id=question_message_id,
     )
 
 
@@ -1235,6 +1238,27 @@ def _pending_is_valid(pending: dict) -> bool:
         return False
     age = datetime.now(timezone.utc) - created_at
     return age <= timedelta(minutes=PENDING_EXPENSE_TIMEOUT_MINUTES)
+
+
+def _quitar_teclado_de_pregunta(chat_id, pending: dict):
+    """
+    Quita el teclado inline del mensaje de la pregunta pendiente (Fase
+    F4.1) en cuanto ya se respondió —por botón o por texto—, para que no
+    se quede un menú de botones "vivo" pero inútil en el chat. Si el
+    pendiente es de antes de este campo, o si `send_message` falló al
+    mandar la pregunta, simplemente no hay nada que quitar.
+    """
+    message_id = pending.get("question_message_id")
+    if message_id is None:
+        return
+    try:
+        # DynamoDB regresa cualquier número como Decimal, no int — y
+        # Decimal no es serializable a JSON. Sin este int(...), la llamada
+        # a Telegram truena en silencio (atrapada aquí abajo) y el
+        # teclado nunca se quita, aunque el gasto sí se registre bien.
+        edit_message_reply_markup(chat_id, int(message_id), remove_keyboard())
+    except Exception as exc:  # noqa: BLE001
+        print(f"No se pudo quitar el teclado del mensaje {message_id}: {exc}")
 
 
 def _resolve_pending_step(chat_id, user, pending, answer: str):
@@ -1255,6 +1279,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
         learn(categories, description, category)
         save_categories(str(chat_id), categories)
         clear_pending_expense(str(chat_id))
+        _quitar_teclado_de_pregunta(chat_id, pending)
 
         _resolve_payment_and_finish(chat_id, user, amount, category, description, fecha)
         return
@@ -1268,6 +1293,7 @@ def _resolve_pending_step(chat_id, user, pending, answer: str):
         category = pending.get("category", "Otros")
         save_default_payment_method(str(chat_id), method)
         clear_pending_expense(str(chat_id))
+        _quitar_teclado_de_pregunta(chat_id, pending)
 
         _finish_registering_expense(chat_id, user, amount, category, description, method, fecha)
         return

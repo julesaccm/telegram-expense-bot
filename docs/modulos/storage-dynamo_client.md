@@ -29,7 +29,7 @@ Guarda/reemplaza el diccionario completo `{categoría: [palabras_clave]}`
 del usuario. Usado por `/categorias` y por el flujo de aprendizaje
 automático (Fase C2, tras resolver una pregunta de categoría pendiente).
 
-### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None, fecha=None) -> None`
+### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None, fecha=None, question_message_id=None) -> None`
 Guarda un gasto a medias, esperando una respuesta. `step` indica qué se
 está preguntando: `"categoria"` (Fase C2) o `"metodo_pago"` (Fase C3,
 cuando la categoría ya se resolvió pero falta el método de pago).
@@ -37,6 +37,11 @@ cuando la categoría ya se resolvió pero falta el método de pago).
 categoría ya resuelta al pasar al siguiente paso. `fecha` (Fase D,
 `"YYYY-MM-DD"`) conserva la fecha real del gasto (hoy, ayer, o una
 específica vía `/fecha`) mientras se espera la respuesta.
+`question_message_id` (corrección posterior a la Fase F4) es el
+`message_id` del mensaje de la pregunta —el que trae los botones—, para
+poder quitarle el teclado en cuanto se responda (ver
+`handler._quitar_teclado_de_pregunta`); viene de lo que regresa
+`telegram.bot.send_message` al mandar la pregunta.
 
 **Nota sobre tipos:** DynamoDB no acepta `float` directamente — `amount`
 se convierte a `Decimal` (pasando primero por `str` para no arrastrar

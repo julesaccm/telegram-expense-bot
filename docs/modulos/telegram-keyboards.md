@@ -37,6 +37,16 @@ API de Telegram (`{"inline_keyboard": [[{"text": ..., "callback_data":
 ...}, ...], ...]}`). Todas las demás funciones de este módulo son azúcar
 sintáctica sobre esta.
 
+### `remove_keyboard() -> dict`
+Corrección posterior a la Fase F4. `reply_markup` para quitarle el
+teclado inline a un mensaje ya enviado, vía
+`telegram.bot.edit_message_reply_markup`. Un `inline_keyboard` vacío es
+la forma en que la API de Telegram espera "ya no muestres ningún botón
+aquí" — pasar `None` a `edit_message_reply_markup` no sirve para esto.
+Usado por `handler._quitar_teclado_de_pregunta` para que el menú de la
+pregunta pendiente (categoría o método de pago) no se quede "vivo" en el
+chat una vez que el usuario ya respondió, por botón o por texto.
+
 ### `build_main_menu() -> dict`
 Menú principal (Fase F2): 7 botones — Resumen, Categorías, Método de
 pago, Corregir último, Deshacer último, Reautorizar, Ayuda.

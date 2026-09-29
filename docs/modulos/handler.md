@@ -256,6 +256,27 @@ el pendiente ya superó). Si todo cuadra, llama a `_resolve_pending_step`
 con la respuesta ya resuelta (nombre de categoría, o `"efectivo"` /
 `"tarjeta"`) — la misma función que procesa la respuesta escrita.
 
+### `_quitar_teclado_de_pregunta(chat_id, pending)`
+Corrección posterior a la Fase F4: sin esto, el teclado de "¿qué
+categoría?" / "¿efectivo o tarjeta?" se quedaba visible en el chat aunque
+ya se hubiera respondido. Se llama desde `_resolve_pending_step`, justo
+después de que una respuesta se resuelve con éxito (no si se vuelve a
+preguntar por una respuesta inválida), y le quita el teclado
+(`telegram.bot.edit_message_reply_markup` +
+`telegram.keyboards.remove_keyboard`) al mensaje de la pregunta —
+identificado por `pending["question_message_id"]`, guardado al mandar la
+pregunta (ver `save_pending_expense` en
+`docs/modulos/storage-dynamo_client.md`) — convertido explícitamente con
+`int(...)` porque DynamoDB lo regresa como `Decimal`, y un `Decimal` en
+el payload tira un `TypeError` al armar el JSON antes de llegar siquiera
+a la llamada de red (bug real encontrado en producción, ver
+`docs/fases/fase-20-botones-inline.md`). Como vive dentro de
+`_resolve_pending_step`, cubre **los dos** caminos de respuesta (botón y
+texto) con una sola llamada — no hace falta nada aparte en
+`_dispatch_pendiente`. Si el pendiente es de antes de este campo
+(`question_message_id` ausente) o si `send_message` falló al mandar la
+pregunta, simplemente no hay nada que quitar y no pasa nada.
+
 ### `_dispatch_categorias(chat_id, message_id, resto)`
 Submenú de `/categorias` (Fase F5). `categorias:eliminar(:idx:<i>)` queda
 100% resuelto por botón: valida que no sea la única categoría restante,

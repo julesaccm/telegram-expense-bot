@@ -8,6 +8,18 @@ de Telegram.
 """
 
 
+def remove_keyboard() -> dict:
+    """
+    `reply_markup` para quitarle el teclado inline a un mensaje ya
+    enviado (vía `telegram.bot.edit_message_reply_markup`). Un
+    `inline_keyboard` vacío es la forma en que la API de Telegram espera
+    que se le pida "ya no muestres ningún botón aquí" — pasar `None` no
+    sirve para esto (`edit_message_reply_markup` simplemente no incluiría
+    el campo en la llamada, y el teclado viejo se queda como estaba).
+    """
+    return {"inline_keyboard": []}
+
+
 def inline_keyboard(rows: list[list[tuple[str, str]]]) -> dict:
     """
     Convierte una lista de filas de botones a un `reply_markup` de teclado
