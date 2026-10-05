@@ -95,6 +95,7 @@ def save_pending_expense(
     step: str = "categoria",
     category: str | None = None,
     fecha: str | None = None,
+    question_message_id: int | None = None,
 ) -> None:
     """
     Guarda un gasto a medias, esperando una respuesta del usuario.
@@ -108,7 +109,10 @@ def save_pending_expense(
     /ayer que necesita preguntar categoría perdería la fecha correcta.
     `created_at` es un ISO8601 en UTC, usado para expirar el pendiente si
     nunca se responde (no confundir con `fecha`, que es la fecha del
-    gasto en sí).
+    gasto en sí). `question_message_id` (Fase F4.1) es el `message_id` del
+    mensaje de la pregunta (el que trae los botones), para poder
+    quitarle el teclado en cuanto se responda — ver
+    `handler._quitar_teclado_de_pregunta`.
 
     Nota: DynamoDB no acepta `float` directamente (exige `Decimal`) — se
     convierte pasando primero por `str` para no arrastrar imprecisión de
@@ -124,6 +128,8 @@ def save_pending_expense(
         pending["fecha"] = fecha
     if category is not None:
         pending["category"] = category
+    if question_message_id is not None:
+        pending["question_message_id"] = question_message_id
 
     _get_table().update_item(
         Key={"chat_id": str(chat_id)},
@@ -137,6 +143,36 @@ def clear_pending_expense(chat_id: str) -> None:
     _get_table().update_item(
         Key={"chat_id": str(chat_id)},
         UpdateExpression="REMOVE pending_expense",
+    )
+
+
+def save_pending_category_action(chat_id: str, action_type: str, created_at: str, vieja: str | None = None) -> None:
+    """
+    Guarda una acción de administración de categorías a medias, esperando
+    texto libre del usuario (Fase F5). `action_type` es "agregar" o
+    "renombrar" — las dos únicas acciones de /categorias que no se pueden
+    resolver con un botón porque necesitan un nombre que todavía no
+    existe. `vieja` solo aplica a "renombrar": la categoría que se está
+    renombrando (para saber cuál sobreescribir cuando llegue el nombre
+    nuevo). `created_at` es un ISO8601 en UTC, para expirar el pendiente
+    si nunca se responde — mismo criterio que `pending_expense`.
+    """
+    pending = {"type": action_type, "created_at": created_at}
+    if vieja is not None:
+        pending["vieja"] = vieja
+
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="SET pending_category_action = :pending",
+        ExpressionAttributeValues={":pending": pending},
+    )
+
+
+def clear_pending_category_action(chat_id: str) -> None:
+    """Elimina la acción de categorías pendiente (ya se resolvió, se canceló, o expiró)."""
+    _get_table().update_item(
+        Key={"chat_id": str(chat_id)},
+        UpdateExpression="REMOVE pending_category_action",
     )
 
 

@@ -18,6 +18,50 @@ https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook?url=<FUNCTION_URL>&s
 ```
 Respuesta esperada: `{"ok":true,"result":true,"description":"Webhook was set"}`
 
+## Registrar el menú persistente de comandos (Fase F6)
+Configura la lista de comandos que Telegram muestra en el botón de menú
+nativo (el ícono redondo junto al campo de texto) y al escribir "/". Es
+una acción de una sola vez, no corre en la Lambda — ver
+`scripts/set_bot_commands.py`.
+```bash
+export TELEGRAM_BOT_TOKEN="<tu token>"
+python3 scripts/set_bot_commands.py
+```
+Respuesta esperada: `"ok": true` con la lista de comandos confirmada. Si
+cambias o agregas un comando en `HELP_TEXT` (`src/handler.py`), actualiza
+también la lista `COMANDOS` del script y vuelve a correrlo.
+
+### Solución de problemas: `SSLCertVerificationError` / "self-signed certificate in certificate chain"
+
+Ocurre en macOS con instalaciones de Python descargadas de python.org
+(incluyendo `.venv` creados a partir de esas instalaciones): a diferencia
+de `curl`, ese Python no usa el llavero de certificados del sistema, sino
+su propio bundle de certificados raíz — si no se instaló bien o quedó
+desactualizado, cualquier request HTTPS falla así, aunque tu red y tu
+token estén perfectamente bien.
+
+**Cómo confirmarlo:** correr `curl -v https://api.telegram.org` en la
+misma terminal. Si `curl` sí valida el certificado ("SSL certificate
+verify ok.") pero el script de Python falla, es justo este problema (no
+es la red, ni un antivirus, ni una VPN).
+
+**Solución**, dentro del mismo `.venv` donde corres el script:
+```bash
+source .venv/bin/activate        # si no lo tienes ya activo
+pip install --upgrade certifi
+export SSL_CERT_FILE=$(python3 -c "import certifi; print(certifi.where())")
+export SSL_CERT_DIR=$(dirname "$SSL_CERT_FILE")
+
+python3 scripts/set_bot_commands.py
+```
+Esto le dice explícitamente a Python (vía OpenSSL) que use el bundle de
+certificados de `certifi` en vez del suyo, que estaba roto o vacío.
+
+**Alternativa** (arregla la instalación de raíz, no solo esta terminal):
+correr el instalador oficial que trae Python.org, normalmente en
+`/Applications/Python 3.13/Install Certificates.command`.
+
+
 ## Generar la llave de cifrado (Fase 5)
 ```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

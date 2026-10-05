@@ -29,7 +29,7 @@ Guarda/reemplaza el diccionario completo `{categoría: [palabras_clave]}`
 del usuario. Usado por `/categorias` y por el flujo de aprendizaje
 automático (Fase C2, tras resolver una pregunta de categoría pendiente).
 
-### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None, fecha=None) -> None`
+### `save_pending_expense(chat_id, amount, description, created_at, step="categoria", category=None, fecha=None, question_message_id=None) -> None`
 Guarda un gasto a medias, esperando una respuesta. `step` indica qué se
 está preguntando: `"categoria"` (Fase C2) o `"metodo_pago"` (Fase C3,
 cuando la categoría ya se resolvió pero falta el método de pago).
@@ -37,6 +37,11 @@ cuando la categoría ya se resolvió pero falta el método de pago).
 categoría ya resuelta al pasar al siguiente paso. `fecha` (Fase D,
 `"YYYY-MM-DD"`) conserva la fecha real del gasto (hoy, ayer, o una
 específica vía `/fecha`) mientras se espera la respuesta.
+`question_message_id` (corrección posterior a la Fase F4) es el
+`message_id` del mensaje de la pregunta —el que trae los botones—, para
+poder quitarle el teclado en cuanto se responda (ver
+`handler._quitar_teclado_de_pregunta`); viene de lo que regresa
+`telegram.bot.send_message` al mandar la pregunta.
 
 **Nota sobre tipos:** DynamoDB no acepta `float` directamente — `amount`
 se convierte a `Decimal` (pasando primero por `str` para no arrastrar
@@ -49,6 +54,21 @@ ejemplo, para escribirlo en Sheets vía JSON, que no sabe serializar
 Elimina el gasto pendiente del usuario (ya se resolvió, se canceló, o
 expiró). Usa `REMOVE` en vez de `SET` a un valor vacío, para que el
 atributo desaparezca por completo del ítem.
+
+### `save_pending_category_action(chat_id, action_type, created_at, vieja=None) -> None`
+Fase F5. Guarda una acción de administración de categorías a medias,
+esperando texto libre del usuario: `action_type` es `"agregar"` o
+`"renombrar"` — las dos únicas acciones de `/categorias` que no se pueden
+resolver con un botón porque necesitan un nombre que todavía no existe
+(`"eliminar"` sí queda 100% resuelto por botón, ver
+`docs/fases/fase-20-botones-inline.md`). `vieja` solo aplica a
+`"renombrar"`: la categoría que se está renombrando, para saber cuál
+sobreescribir cuando llegue el nombre nuevo. `created_at` sigue el mismo
+criterio de expiración que `pending_expense`.
+
+### `clear_pending_category_action(chat_id) -> None`
+Elimina la acción de categorías pendiente (ya se resolvió, se canceló, o
+expiró). Mismo patrón que `clear_pending_expense`.
 
 ### `save_default_payment_method(chat_id, method) -> None`
 Guarda el método de pago por default del usuario (`"Efectivo"` o
@@ -109,7 +129,10 @@ histórico — ver `handler.handle_oauth_callback`.
   `sheet_migrated` (booleano, opcional — Fase C3), `pending_expense`
   (mapa opcional: `amount`/`description`/`created_at`/`step`/`category`
   opcional/`fecha` opcional — Fase D, solo presente mientras hay una
-  pregunta sin responder), `pending_retries` (lista opcional de gastos
+  pregunta sin responder), `pending_category_action` (mapa opcional:
+  `type`/`created_at`/`vieja` opcional — Fase F5, solo presente mientras
+  se espera el nombre nuevo de un Agregar/Renombrar arrancado por botón),
+  `pending_retries` (lista opcional de gastos
   totalmente resueltos, con su `fecha` real, que fallaron por token
   inválido — Fase C4/D, ver
   `docs/fases/fase-17-corregir-y-reintento.md` y

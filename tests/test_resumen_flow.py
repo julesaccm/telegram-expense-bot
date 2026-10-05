@@ -44,7 +44,7 @@ def mocked_externals(dynamo_table, sent_messages):
          patch("handler.get_all_rows") as mock_get_all_rows, \
          patch("handler.google_oauth.refresh_access_token") as mock_refresh:
 
-        mock_send.side_effect = lambda chat_id, text: sent_messages.append(text)
+        mock_send.side_effect = lambda chat_id, text, reply_markup=None: sent_messages.append(text)
         mock_refresh.return_value = {"access_token": "fake-access-token"}
 
         yield {"get_all_rows": mock_get_all_rows}

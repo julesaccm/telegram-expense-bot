@@ -41,6 +41,7 @@ las decisiones de diseño validadas.
 | C — Clasificación con spaCy + método de pago + `/corregir` | ✅ Completa |
 | D — Registrar gastos de fechas anteriores (`/ayer`, `/fecha`) | ✅ Completa |
 | E — Resumen de gastos (`/resumen`) | ✅ Completa |
+| F — Botones inline (Telegram) además de comandos de texto | ✅ Completa (F1–F6) |
 
 ### Subfases de la Fase C
 
@@ -51,7 +52,23 @@ las decisiones de diseño validadas.
 | C3 — Método de pago + columna nueva en el Sheet + migración de esquema | ✅ Completa |
 | C4 — `/corregir` + reintento automático tras `/reautorizar` | ✅ Completa |
 
+### Subfases de la Fase F (ver `docs/fases/fase-20-botones-inline.md`)
+
+| Subfase | Estado |
+| --- | --- |
+| F1 — Infraestructura de botones (teclados, `callback_query`) | ✅ Completa |
+| F2 — Menú principal (`/start`, `/ayuda`) | ✅ Completa |
+| F3 — Submenús de Resumen, Pago y Corregir | ✅ Completa |
+| F4 — Botones en las preguntas pendientes (categoría / método de pago) | ✅ Completa |
+| F6 — Menú persistente de Telegram (`setMyCommands`) + limpieza | ✅ Completa |
+| F5 — Gestión de categorías por botón | ✅ Completa (implementada al final, a propósito) |
+
 ## Comandos del bot (referencia rápida)
+
+Desde la Fase F, casi todo lo de esta tabla también se puede hacer por
+**botones inline** (menú que aparece con `/start` o `/ayuda`) — ambos
+caminos llaman a la misma lógica interna. El detalle de qué está resuelto
+por botón está en `docs/fases/fase-20-botones-inline.md`.
 
 | Comando | Qué hace |
 | --- | --- |
@@ -65,5 +82,5 @@ las decisiones de diseño validadas.
 | `/fecha DD/MM/AAAA <gasto>` | Registra un gasto con una fecha específica (no futura). |
 | `/resumen semana\|mes\|año` | Desglose de tus gastos por categoría y método de pago del periodo. |
 | `/cancelar` | Cancela un gasto que quedó a medias esperando que aclares la categoría o el método de pago. |
-| `/ayuda` | Muestra la lista de comandos disponibles. |
-| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una pregunta pendiente, si hay una). Clasificación automática con spaCy y detección de método de pago: pregunta solo cuando hace falta, y aprende/recuerda para la próxima. |
+| `/ayuda` | Muestra la lista de comandos disponibles (y, desde la Fase F, el menú de botones). |
+| *(cualquier otro texto)* | Se interpreta como un gasto a registrar (o como respuesta a una pregunta pendiente, si hay una — por texto o por botón desde la Fase F4). Clasificación automática con spaCy y detección de método de pago: pregunta solo cuando hace falta, y aprende/recuerda para la próxima. |

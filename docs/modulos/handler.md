@@ -12,6 +12,13 @@ de Telegram.
 | `POST` | `/` | Webhook de Telegram → `handle_telegram_webhook` |
 | `GET` | `/oauth/callback` | Callback de OAuth de Google → `handle_oauth_callback` |
 
+Dentro de `handle_telegram_webhook`, un update de Telegram puede ser un
+mensaje de texto normal o, desde la Fase F (botones inline), un
+`callback_query` (tap de un botón) — este último se detecta con
+`"callback_query" in body` y se enruta aparte, a
+`handle_callback_query`, antes de llegar a la tabla de comandos de texto
+de abajo.
+
 ## Comandos de Telegram reconocidos (dentro de `handle_telegram_webhook`)
 
 | Comando/texto | Función | Qué hace |
@@ -19,20 +26,20 @@ de Telegram.
 | `/start` | `handle_start` | Conecta la cuenta (primera vez). Si ya existe una cuenta conectada, **no** genera un link nuevo ni crea un Sheet — avisa y sugiere `/reautorizar`. |
 | `/reautorizar` | `handle_reauth` | Genera el link de autorización de Google, sin importar si ya existía cuenta. Usado tanto para primera vez como para reconectar tras una revocación. |
 | `/deshacer` | `handle_undo` | Borra el último gasto registrado. |
-| `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
+| `/categorias` | `handle_categorias` | Ver/administrar categorías personalizadas (Fase B, botones en Fase F5): listar, agregar, eliminar, renombrar. Autocorrige usuarios viejos sin `categories` guardado. |
 | `/pago` | `handle_pago` | Ver o configurar el método de pago por default (Fase C3): `/pago` (ver actual), `/pago default efectivo\|tarjeta` (configurar). |
 | `/corregir` | `handle_corregir` | Corrige la categoría o método de pago del **último** gasto (Fase C4): `/corregir categoria <nueva>`, `/corregir pago <efectivo\|tarjeta>`. Ajusta el aprendizaje al corregir categoría. |
 | `/ayer <gasto>` | `handle_ayer` | Registra un gasto con la fecha de ayer (Fase D). |
 | `/fecha DD/MM/AAAA <gasto>` | `handle_fecha` | Registra un gasto con una fecha específica (Fase D). Rechaza fechas futuras. |
 | `/resumen semana\|mes\|año` | `handle_resumen` | Desglose de gastos por categoría y método de pago del periodo (Fase E). |
-| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (esperando categoría o método de pago, Fase C2/C3) sin registrarlo. |
+| `/cancelar` | `handle_cancelar` | Descarta un gasto pendiente (Fase C2/C3) **o** una acción de categorías a medias arrancada por botón (Fase F5) sin aplicar el cambio. |
 | `/ayuda` | — (inline) | Envía `HELP_TEXT` con la lista de comandos. |
-| *(cualquier otro texto)* | `handle_expense_message` | Se interpreta como un gasto a registrar, **o** como respuesta a una pregunta de categoría pendiente (Fase C2) si hay una vigente. |
+| *(cualquier otro texto)* | `_try_resolve_pending_category_action` → `handle_expense_message` | Primero se revisa si hay una acción de categorías a medias (Agregar/Renombrar arrancada por botón, Fase F5); si no, se interpreta como un gasto a registrar o como respuesta a una pregunta de categoría/pago pendiente (Fase C2/C3). |
 
 Si llega uno de los comandos reconocidos de la tabla (excepto `/cancelar`,
-que maneja su propio mensaje) mientras hay un gasto pendiente, se cancela
-automáticamente ese pendiente (con aviso breve) antes de ejecutar el
-comando — ver `_cancel_stale_pending`.
+que maneja su propio mensaje) mientras hay un gasto **o** una acción de
+categorías pendiente, se cancela automáticamente (con aviso breve) antes
+de ejecutar el comando — ver `_cancel_stale_pending`.
 
 Todo el bloque de enrutamiento de comandos está envuelto en un
 `try/except` general: si algo inesperado falla, se loguea en CloudWatch y
@@ -102,7 +109,10 @@ antes vivía directo en `handle_expense_message`), parametrizado por
    usuario (`_get_or_seed_categories`). Si no hay coincidencia, guarda un
    pendiente con `step="categoria"` **y la `fecha` recibida** (para no
    perderla si hace falta preguntar), y pregunta la categoría una sola
-   vez. Si hay coincidencia, pasa a `_resolve_payment_and_finish`.
+   vez — con un botón por categoría existente más "Otra" desde la Fase
+   F4 (`telegram.keyboards.build_pendiente_categoria_menu`), además de
+   seguir aceptando la respuesta por texto. Si hay coincidencia, pasa a
+   `_resolve_payment_and_finish`.
 
 ### `_resolve_payment_and_finish(chat_id, user, amount, category, description, fecha)`
 Resuelve el método de pago (Fase C3), con la misma filosofía de mínima
@@ -113,8 +123,10 @@ fricción que las categorías:
    se usa ese, sin preguntar.
 3. Si ninguna de las dos aplica → guarda un pendiente con
    `step="metodo_pago"` (conservando la categoría **y la fecha** ya
-   resueltas) y pregunta una sola vez. La respuesta se guarda como el
-   nuevo default (`save_default_payment_method`).
+   resueltas) y pregunta una sola vez — con botones Efectivo/Tarjeta
+   desde la Fase F4 (`telegram.keyboards.build_pendiente_pago_menu`),
+   además de seguir aceptando la respuesta por texto. La respuesta se
+   guarda como el nuevo default (`save_default_payment_method`).
 
 ### `_resolve_pending_step(chat_id, user, pending, answer)`
 Reemplaza a `_resolve_pending_category` de la Fase C2 — ahora maneja
@@ -170,15 +182,11 @@ avisa que no hay ninguno); con `default efectivo|tarjeta`, lo configura
 manualmente vía `save_default_payment_method`.
 
 ### `handle_corregir(chat_id, text)`
-Comando `/corregir` (Fase C4): lee la última fila del Sheet con
-`get_last_row`, y según el subcomando:
-- `categoria <nueva>` — ajusta el aprendizaje (`unlearn` de la vieja,
-  `learn` de la nueva) y sobreescribe la fila con `update_row`.
-- `pago <efectivo|tarjeta>` — sobreescribe solo la columna de método de
-  pago, sin tocar el `default_payment_method` general del usuario.
-
-Requiere un access token vigente (vía `_get_valid_access_token`, igual
-que `handle_undo`) y avisa si no hay ningún gasto registrado todavía.
+Comando `/corregir` (Fase C4, refactorizado en la Fase F3): parsea el
+subcomando y delega en `_corregir_categoria` o `_corregir_pago` (ver
+"Botones inline" más abajo) — la misma lógica que usan los botones de
+Corregir, para no tener dos implementaciones que se puedan
+desincronizar.
 
 ### `_get_valid_access_token(chat_id, user) -> str | None`
 Función compartida por `handle_undo` y `handle_corregir`: descifra
@@ -211,7 +219,101 @@ siguiente intento, en vez de perderse.
      el registro nuevo (`save_user`), y confirma al usuario.
 5. Regresa una página HTML simple para el navegador.
 
-## Variables de entorno usadas
+## Botones inline (Fase F)
+
+Ver `docs/fases/fase-20-botones-inline.md` para el contexto completo y
+`docs/modulos/telegram-keyboards.md` para la convención de
+`callback_data`. Resumen de las funciones de despacho, todas en
+`handler.py`:
+
+### `handle_callback_query(callback_query: dict)`
+Punto de entrada para cualquier tap de botón. Responde el
+`callback_query` de inmediato (`answer_callback_query`, obligatorio para
+que Telegram no deje el botón "cargando"), y delega en
+`_dispatch_callback`. Nunca deja pasar una excepción sin avisarle al
+usuario.
+
+### `_dispatch_callback(chat_id, message_id, data)`
+Parte `data` por `:` y enruta según el primer segmento (`menu`,
+`resumen`, `pago`, `corregir`, `pendiente`) a la función `_dispatch_*`
+correspondiente.
+
+### `_dispatch_menu` / `_dispatch_resumen` / `_dispatch_pago` / `_dispatch_corregir`
+Botones del menú principal y sus submenús (Fase F2/F3). Cada uno valida
+que el usuario ya esté conectado (mismo mensaje que su comando de texto
+si no), y para las acciones que ya llegan resueltas (Deshacer,
+Reautorizar, Ayuda, y toda hoja de un submenú) llama a la misma función
+que usa el comando de texto — nunca hay una segunda implementación.
+`corregir:categoria` reutiliza `_corregir_categoria`; `corregir:pago`
+reutiliza `_corregir_pago` (ver abajo).
+
+### `_dispatch_pendiente(chat_id, message_id, resto)`
+Botones de una pregunta pendiente (categoría o método de pago de un
+gasto en proceso, Fase F4). Verifica que el pendiente exista, no haya
+expirado (`_pending_is_valid`), y que su `step` actual coincida con el
+tipo de botón tocado (para no aceptar un botón "atrasado" de un paso que
+el pendiente ya superó). Si todo cuadra, llama a `_resolve_pending_step`
+con la respuesta ya resuelta (nombre de categoría, o `"efectivo"` /
+`"tarjeta"`) — la misma función que procesa la respuesta escrita.
+
+### `_quitar_teclado_de_pregunta(chat_id, pending)`
+Corrección posterior a la Fase F4: sin esto, el teclado de "¿qué
+categoría?" / "¿efectivo o tarjeta?" se quedaba visible en el chat aunque
+ya se hubiera respondido. Se llama desde `_resolve_pending_step`, justo
+después de que una respuesta se resuelve con éxito (no si se vuelve a
+preguntar por una respuesta inválida), y le quita el teclado
+(`telegram.bot.edit_message_reply_markup` +
+`telegram.keyboards.remove_keyboard`) al mensaje de la pregunta —
+identificado por `pending["question_message_id"]`, guardado al mandar la
+pregunta (ver `save_pending_expense` en
+`docs/modulos/storage-dynamo_client.md`) — convertido explícitamente con
+`int(...)` porque DynamoDB lo regresa como `Decimal`, y un `Decimal` en
+el payload tira un `TypeError` al armar el JSON antes de llegar siquiera
+a la llamada de red (bug real encontrado en producción, ver
+`docs/fases/fase-20-botones-inline.md`). Como vive dentro de
+`_resolve_pending_step`, cubre **los dos** caminos de respuesta (botón y
+texto) con una sola llamada — no hace falta nada aparte en
+`_dispatch_pendiente`. Si el pendiente es de antes de este campo
+(`question_message_id` ausente) o si `send_message` falló al mandar la
+pregunta, simplemente no hay nada que quitar y no pasa nada.
+
+### `_dispatch_categorias(chat_id, message_id, resto)`
+Submenú de `/categorias` (Fase F5). `categorias:eliminar(:idx:<i>)` queda
+100% resuelto por botón: valida que no sea la única categoría restante,
+borra y confirma. `categorias:agregar` y `categorias:renombrar(:idx:<i>)`
+no pueden evitar pedir un nombre nuevo por texto (todavía no existe) —
+solo llaman a `_iniciar_pending_category_action` y avisan qué escribir;
+el nombre en sí llega como un mensaje de texto normal, atrapado por
+`_try_resolve_pending_category_action` (ver abajo) antes de llegar a
+`handle_expense_message`.
+
+### `_iniciar_pending_category_action(chat_id, tipo, vieja=None)` / `_try_resolve_pending_category_action(chat_id, text) -> bool`
+Par de funciones de la Fase F5 que implementan el único caso donde un
+botón necesita una respuesta de texto libre: la primera guarda el
+pendiente (`storage.dynamo_client.save_pending_category_action`); la
+segunda se llama en `handle_telegram_webhook` **antes** de
+`handle_expense_message` para cualquier texto que no sea un comando
+reconocido — si hay un pendiente vigente (no expirado, mismo timeout que
+`pending_expense`), interpreta el texto como el nombre nuevo y regresa
+`True` (el mensaje ya se consumió); si no hay nada pendiente, regresa
+`False` y el texto sigue su camino normal como un gasto a registrar.
+
+### `_volver_al_menu_principal(chat_id, message_id)`
+Redibuja (`edit_message_text`) el mensaje del menú de vuelta al estado
+inicial tras ejecutar una hoja de un submenú, para que quede listo para
+el siguiente tap.
+
+### `_prepare_correction(chat_id, user) -> (access_token, (row_number, row_values)) | None`
+Extraído de `handle_corregir` en la Fase F3 para compartirlo con los
+botones: trae un access token vigente y la última fila del Sheet. Si
+algo falla, ya le avisó al usuario y regresa `None`.
+
+### `_corregir_categoria(chat_id, user, nueva_categoria_input)` / `_corregir_pago(chat_id, user, method)`
+Núcleo de `/corregir categoria` y `/corregir pago` (extraído de
+`handle_corregir` en la Fase F3). `handle_corregir` (texto) y
+`_dispatch_corregir` (botón) llaman a estas mismas dos funciones.
+
+
 `TELEGRAM_WEBHOOK_SECRET` directamente, y de forma indirecta (vía los
 módulos que importa) todas las demás: `TELEGRAM_BOT_TOKEN`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`,
